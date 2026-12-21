@@ -6,11 +6,10 @@ Built with Python, FastAPI, SQLite, and React with TypeScript. All demo data is 
 
 ## Status
 
-Work in progress. Working today: the database migration, the job registration CLI, and an API that
-accepts a terminal run report and reads it back.
+Work in progress. Working today: the database migration, the job registration CLI, and the full API.
+It accepts run reports, works out each job's status, and serves run history.
 
-Still to come: schedule-aware validation and replay handling, job status, the CSV importer and
-reporter, the demo seed, and the dashboard.
+Still to come: the CSV importer and reporter, the demo seed, and the dashboard.
 
 ## Backend setup
 
@@ -101,7 +100,49 @@ curl -i http://127.0.0.1:8000/api/v1/runs \
 curl http://127.0.0.1:8000/api/v1/runs/85fa8156-af15-4517-b4f0-1a384453a24a
 ```
 
-One terminal report is accepted per job and schedule slot.
+One terminal report is accepted per job and schedule slot. Sending the identical report again returns
+the original with a 200, so a client can safely retry when a response is lost. Changing any field, or
+reporting the same slot under another run ID, returns a 409.
+
+## API
+
+| Route | Returns |
+| --- | --- |
+| `POST /api/v1/runs` | Stores one report. The only route that needs the write token. |
+| `GET /api/v1/runs/{run_id}` | One run, with its error message and log excerpt. |
+| `GET /api/v1/jobs` | Every job with its current state. |
+| `GET /api/v1/jobs/{job_key}` | One job with its current state. |
+| `GET /api/v1/jobs/{job_key}/runs` | A job's runs, newest slot first. Takes `limit` (1-100, default 20) and `offset`. |
+| `GET /api/v1/health` | 200 when the database is ready, otherwise 503. |
+
+Interactive documentation is at <http://127.0.0.1:8000/docs> while the API is running.
+
+## State rules
+
+A job's state comes from one slot, its *evaluated slot*:
+
+- **Healthy** or **Failed**: the slot has a report with that outcome.
+- **Overdue**: the slot reached its deadline (its start plus the grace period) without a report.
+- **Pending**: the first slot has not begun, or its grace period is still open.
+
+The evaluated slot is the current one as soon as it reports or reaches its deadline. Until then, the
+previous slot still represents the job, so a missed run stays visible through the next grace period.
+
+For an hourly job anchored at 09:00 with five minutes of grace and no reports:
+
+| Time | Evaluated slot | State |
+| --- | --- | --- |
+| 09:04 | 09:00 | Pending |
+| 09:05 | 09:00 | Overdue |
+| 10:02 | 09:00 | Overdue, or the 10:00 result if it has already reported |
+| 10:05 | 10:00 | Overdue |
+
+A late report still counts: a success for the 10:00 slot received at 10:06 makes the job Healthy, and
+the run is marked `reported_late`. Overdue only means that no report arrived. The scheduler may have
+missed the run, the job may have crashed, or the report may have been lost.
+
+The tests for these rules are in [test_status.py](backend/tests/test_status.py), and those for safe
+retries are in [test_replay.py](backend/tests/test_replay.py).
 
 ## Tests
 
@@ -118,6 +159,12 @@ python -m pytest
   is rejected instead of silently truncated.
 - **Validation errors omit the rejected input.** The API keeps FastAPI's `detail` list but returns
   only `type`, `loc`, and `msg`, so report contents are not echoed back.
+- **State is calculated, not stored.** Each read samples the clock once and applies the rules in
+  `backend/monitor/status.py`, so a job becomes overdue on time without a background process.
+- **Each read uses one database snapshot.** A report that arrives partway through a read cannot make
+  the response contradict itself.
+- **Retries skip the clock checks.** An existing run ID is resolved before any check against the
+  current time, so a retry gets the same answer however late it arrives.
 - **Constraints live in the migration.** The database enforces identity, ranges, and enum values
   even if a writer bypasses the API.
 - **Direct dependencies are pinned.** `backend/pyproject.toml` records the exact versions tested.

@@ -1,4 +1,5 @@
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,18 @@ def client(db_path, clock):
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {TOKEN}"
         yield client
+
+
+@pytest.fixture
+def run_count(db_path):
+    def count() -> int:
+        connection = sqlite3.connect(db_path)
+        try:
+            return connection.execute("SELECT count(*) FROM runs").fetchone()[0]
+        finally:
+            connection.close()
+
+    return count
 
 
 @pytest.fixture

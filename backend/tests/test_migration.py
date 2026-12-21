@@ -70,6 +70,15 @@ def test_connection_settings(connection):
     assert connection.scalar(text("PRAGMA journal_mode")) == "wal"
 
 
+def test_connections_are_not_capped(db_path):
+    # More than the API's 40 worker threads; a capped pool would time out.
+    engine = create_db_engine(db_path)
+    connections = [engine.connect() for _ in range(50)]
+    for connection in connections:
+        connection.close()
+    engine.dispose()
+
+
 @pytest.mark.parametrize(
     "values",
     [
