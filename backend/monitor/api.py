@@ -2,7 +2,6 @@
 
 import json
 import logging
-import os
 import secrets
 from collections.abc import Callable, Iterator
 from typing import Annotated
@@ -25,6 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from monitor import config
 from monitor.db import create_db_engine, database_path, is_busy
 from monitor.models import Job, Run
 from monitor.schemas import (
@@ -101,16 +101,7 @@ def create_app(
     clock: Callable[[], int] = now_us,
 ) -> FastAPI:
     """Build the app. Settings default to the environment; tests pass their own."""
-    # HTTP drops whitespace around header values, so it can never match here.
-    token = (write_token or os.environ.get("MONITOR_WRITE_TOKEN", "")).strip()
-    if not token:
-        raise RuntimeError(
-            "MONITOR_WRITE_TOKEN is not set. Generate one with: "
-            'python -c "import secrets; print(secrets.token_urlsafe(32))"'
-        )
-    if not (token.isascii() and token.isprintable()):
-        raise RuntimeError("MONITOR_WRITE_TOKEN must contain only printable ASCII")
-    expected_token = token.encode()
+    expected_token = config.write_token(write_token).encode()
     _configure_logging()
 
     engine = create_db_engine(db_path or database_path())
