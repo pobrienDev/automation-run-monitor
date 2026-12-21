@@ -7,9 +7,9 @@ decisions in it: how do you notice something that didn't happen?
 
 ## My role
 
-I directed the build and used Claude Code, an AI coding tool, to write the code from a written build plan.
-Each piece of work went through its own pull request. I decided when to run a review, which problems to
-fix, and when to merge. I also made passing tests a requirement for every merge to `main`.
+I directed the build from a written plan. Each piece of work went through its own pull request, and I
+decided when to run a review, which problems to fix, and when to merge. I also made passing tests a
+requirement for every merge to `main`.
 
 ## Problem
 
