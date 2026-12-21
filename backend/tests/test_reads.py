@@ -102,8 +102,8 @@ def test_last_success_survives_a_failure(client, submit):
 
 def test_historical_success_updates_only_last_success(client, submit):
     failed = submit(11, "failure")
-    submit(9, received="2026-01-15T11:01:00Z")
-    submit(10, received="2026-01-15T11:02:00Z")
+    submit(10, received="2026-01-15T11:01:00Z")
+    submit(9, received="2026-01-15T11:02:00Z")
     job = client.get(JOB).json()["job"]
     assert (job["state"], job["evaluated_run_id"]) == ("failed", failed)
     # The greatest slot wins, whatever order the reports arrived in.
@@ -119,28 +119,33 @@ def test_reports_received_after_as_of_are_not_counted(client, clock, submit):
     assert client.get(JOB).json()["job"]["state"] == "healthy"
 
 
-def test_report_stored_during_a_read_does_not_split_the_response(client, clock, db_path):
+@pytest.mark.parametrize("path", [JOBS, JOB, f"{JOB}/runs"])
+def test_response_describes_one_moment(client, clock, db_path, path):
     clock.set("2026-01-15T09:06:00Z")
-    stored = []
+    before = client.get(path).json()
+    moved_on = []
 
-    def store_after_first_look(_conn, _cursor, statement, *_) -> None:
-        if "FROM runs" in statement and not stored:
-            stored.append(True)
+    def move_on_after_the_first_query(_conn, _cursor, statement, *_) -> None:
+        if "FROM jobs" in statement and not moved_on:
+            moved_on.append(True)
+            clock.set("2026-01-15T10:30:00Z")
             other = sqlite3.connect(db_path)
             other.execute(
-                "INSERT INTO runs SELECT 'late', job_key, anchor_at_us, anchor_at_us,"
-                " anchor_at_us, anchor_at_us, 'success', 'Done', 1, NULL, NULL FROM jobs"
+                "INSERT INTO runs SELECT '00000000-0000-4000-8000-000000000009',"
+                " job_key, anchor_at_us, anchor_at_us, anchor_at_us, anchor_at_us,"
+                " 'success', 'Done', 1, NULL, NULL FROM jobs"
             )
             other.commit()
             other.close()
 
-    event.listen(Engine, "after_cursor_execute", store_after_first_look)
+    event.listen(Engine, "after_cursor_execute", move_on_after_the_first_query)
     try:
-        job = client.get(JOB).json()["job"]
+        during = client.get(path).json()
     finally:
-        event.remove(Engine, "after_cursor_execute", store_after_first_look)
-    assert stored
-    assert (job["state"], job["last_success_at"]) == ("overdue", None)
+        event.remove(Engine, "after_cursor_execute", move_on_after_the_first_query)
+    assert moved_on
+    assert during == before
+    assert client.get(path).json() != before
 
 
 def test_job_list_is_sorted_and_agrees_with_job_reads(client, clock, submit):
@@ -152,11 +157,14 @@ def test_job_list_is_sorted_and_agrees_with_job_reads(client, clock, submit):
 
     body = client.get(JOBS).json()
     assert body["as_of"] == "2026-01-15T09:30:00Z"
-    assert [(item["job_key"], item["state"]) for item in body["items"]] == [
-        ("a-first", "overdue"),
-        ("z-second", "overdue"),
-        ("synthetic-import", "healthy"),
-        ("future", "pending"),
+    assert [
+        (item["job_key"], item["state"], item["last_success_at"])
+        for item in body["items"]
+    ] == [
+        ("a-first", "overdue", None),
+        ("z-second", "overdue", None),
+        ("synthetic-import", "healthy", "2026-01-15T09:00:04Z"),
+        ("future", "pending", None),
     ]
     for item in body["items"]:
         assert client.get(f"{JOBS}/{item['job_key']}").json()["job"] == item

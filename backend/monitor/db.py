@@ -15,9 +15,14 @@ def database_path() -> str:
 
 
 def create_db_engine(path: str) -> Engine:
-    # hide_parameters keeps report contents out of exception text and logs.
     engine = create_engine(
-        URL.create("sqlite", database=path), hide_parameters=True
+        URL.create("sqlite", database=path),
+        # Keep report contents out of exception text and logs.
+        hide_parameters=True,
+        # A capped pool can deadlock the API: requests holding a connection wait
+        # for a worker thread while every thread waits for a connection. The
+        # thread limit already bounds how many are open.
+        max_overflow=-1,
     )
 
     @event.listens_for(engine, "connect")
