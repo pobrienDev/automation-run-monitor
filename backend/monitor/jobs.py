@@ -1,68 +1,30 @@
 """Job registration CLI: python -m monitor.jobs register ..."""
 
 import argparse
-import os
 import sys
 
-from alembic.runtime.migration import MigrationContext
 from pydantic import ValidationError
-from sqlalchemy import Engine, inspect
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
-from monitor.db import create_db_engine, database_path
+from monitor.db import DatabaseError, command_session, database_path
 from monitor.models import Job
 from monitor.schemas import JobDefinition
 from monitor.timestamps import format_timestamp
 
 
-class RegistrationError(Exception):
-    """A problem the person running the command can fix."""
-
-
-def _require_migration(engine: Engine, db_path: str) -> None:
-    with engine.connect() as connection:
-        has_jobs = inspect(connection).has_table(Job.__tablename__)
-        revisions = MigrationContext.configure(connection).get_current_heads()
-    if not has_jobs:
-        raise RegistrationError(
-            f"{db_path} has not been migrated; run: alembic upgrade head"
-        )
-    # Alembic records one revision, and only once an upgrade has finished.
-    # Upgrading again cannot repair a database without it.
-    if len(revisions) != 1:
-        raise RegistrationError(
-            f"{db_path} has an incomplete or unrecognized migration; restore it or "
-            "set MONITOR_DB_PATH to a new file, then run: alembic upgrade head"
-        )
-
-
 def register(definition: JobDefinition, db_path: str) -> None:
-    # Connecting would create a missing file, so check for it first.
-    if not os.path.exists(db_path):
-        raise RegistrationError(
-            f"no database at {db_path}; run: alembic upgrade head"
-        )
-    engine = create_db_engine(db_path)
-    try:
-        _require_migration(engine, db_path)
-        with Session(engine) as session:
-            session.add(definition.to_row())
-            try:
-                session.commit()
-            except IntegrityError:
-                session.rollback()
-                if session.get(Job, definition.job_key) is None:
-                    raise
-                raise RegistrationError(
-                    f"job key {definition.job_key!r} is already registered; "
-                    "use a new key for a different schedule"
-                ) from None
-    except SQLAlchemyError as error:
-        reason = getattr(error, "orig", None) or type(error).__name__
-        raise RegistrationError(f"could not use {db_path}: {reason}") from None
-    finally:
-        engine.dispose()
+    with command_session(db_path) as session:
+        session.add(definition.to_row())
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            if session.get(Job, definition.job_key) is None:
+                raise
+            raise DatabaseError(
+                f"job key {definition.job_key!r} is already registered; "
+                "use a new key for a different schedule"
+            ) from None
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -94,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
             message = problem["msg"].removeprefix("Value error, ")
             print(f"error: {field + ': ' if field else ''}{message}", file=sys.stderr)
         return 2
-    except RegistrationError as error:
+    except DatabaseError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
 

@@ -35,6 +35,7 @@ TimestampOut = Annotated[
 
 JobKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
 RunStatus = Literal["success", "failure"]
+RecordCount = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
 
 
 def _trimmed(max_length: int) -> StringConstraints:
@@ -89,9 +90,7 @@ class RunReport(BaseModel):
     finished_at: TimestampIn
     status: RunStatus
     summary: Annotated[str, _trimmed(240)]
-    records_processed: (
-        Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)] | None
-    ) = None
+    records_processed: RecordCount | None = None
     error_message: Annotated[str, _trimmed(500)] | None = None
     log_excerpt: Annotated[str, StringConstraints(max_length=4000)] | None = None
 
