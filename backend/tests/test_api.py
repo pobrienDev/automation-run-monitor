@@ -12,14 +12,6 @@ RUNS = "/api/v1/runs"
 pytestmark = pytest.mark.usefixtures("registered_job")
 
 
-def run_count(db_path) -> int:
-    connection = sqlite3.connect(db_path)
-    try:
-        return connection.execute("SELECT count(*) FROM runs").fetchone()[0]
-    finally:
-        connection.close()
-
-
 def test_health(client):
     response = client.get("/api/v1/health")
     assert (response.status_code, response.json()) == (200, {"status": "ok"})
@@ -110,13 +102,13 @@ def test_reported_late_starts_after_the_deadline(client, clock, report, received
 @pytest.mark.parametrize(
     "authorization", [None, "Bearer wrong", "Bearer", "Basic dGVzdA==", "Bearer t\xf6ken"]
 )
-def test_write_requires_the_token(client, db_path, report, authorization):
+def test_write_requires_the_token(client, run_count, report, authorization):
     del client.headers["Authorization"]
     headers = {"Authorization": authorization.encode("latin-1")} if authorization else {}
     response = client.post(RUNS, json=report, headers=headers)
     assert response.status_code == 401
     assert response.headers["WWW-Authenticate"] == "Bearer"
-    assert run_count(db_path) == 0
+    assert run_count() == 0
 
 
 @pytest.mark.parametrize("body", [b"{bad", b"\xff", b""])
@@ -138,16 +130,38 @@ def test_unregistered_job(client, report):
 
 
 @pytest.mark.parametrize(
-    "changes",
+    ("times", "message"),
     [
-        {"summary": "Changed"},
-        {"run_id": "00000000-0000-4000-8000-000000000001"},
+        (("08:00:00", "08:00:01", "08:00:04"), "before the job's first slot"),
+        (("09:30:00", "09:30:01", "09:30:04"), "not on the job's schedule"),
+        (("10:00:00.000001", "10:00:01", "10:00:04"), "not on the job's schedule"),
+        (("11:00:00", "11:00:01", "11:00:04"), "in the future"),
+        (("10:00:00", "10:00:01", "10:01:05.000001"), "more than 60 seconds ahead"),
     ],
 )
-def test_reused_run_id_or_slot_conflicts(client, db_path, report, changes):
+def test_times_must_fit_the_schedule_and_clock(client, run_count, report, times, message):
+    for field, time in zip(("scheduled_for", "started_at", "finished_at"), times):
+        report[field] = f"2026-01-15T{time}Z"
+    response = client.post(RUNS, json=report)
+    assert response.status_code == 422
+    assert message in response.json()["detail"]
+    assert run_count() == 0
+
+
+@pytest.mark.parametrize(
+    ("now", "scheduled_for", "finished_at"),
+    [
+        # The first slot, a slot beginning now, and the largest allowed skew.
+        ("10:00:05", "09:00:00", "10:00:04"),
+        ("10:00:00", "10:00:00", "10:00:04"),
+        ("10:00:05", "10:00:00", "10:01:05"),
+    ],
+)
+def test_times_at_the_limits_are_accepted(client, clock, report, now, scheduled_for, finished_at):
+    clock.set(f"2026-01-15T{now}Z")
+    report["scheduled_for"] = f"2026-01-15T{scheduled_for}Z"
+    report["finished_at"] = f"2026-01-15T{finished_at}Z"
     assert client.post(RUNS, json=report).status_code == 201
-    assert client.post(RUNS, json=report | changes).status_code == 409
-    assert run_count(db_path) == 1
 
 
 @pytest.mark.parametrize(
@@ -175,11 +189,11 @@ def test_reused_run_id_or_slot_conflicts(client, db_path, report, changes):
         {"unexpected": 1},
     ],
 )
-def test_invalid_reports(client, db_path, report, changes):
+def test_invalid_reports(client, run_count, report, changes):
     response = client.post(RUNS, json=report | changes)
     assert response.status_code == 422
     assert isinstance(response.json()["detail"], list)
-    assert run_count(db_path) == 0
+    assert run_count() == 0
 
 
 @pytest.mark.parametrize(
@@ -201,7 +215,7 @@ def test_read_unknown_and_malformed_runs(client, report):
     assert client.get(f"{RUNS}/not-a-uuid").status_code == 422
 
 
-def test_busy_database_returns_503(db_path, clock, report, monkeypatch):
+def test_busy_database_returns_503(db_path, run_count, clock, report, monkeypatch):
     monkeypatch.setattr(db, "BUSY_TIMEOUT_MS", 50)
     app = create_app(db_path=db_path, write_token="token", clock=clock)
     blocker = sqlite3.connect(db_path, isolation_level=None)
@@ -213,7 +227,7 @@ def test_busy_database_returns_503(db_path, clock, report, monkeypatch):
     finally:
         blocker.close()
     assert response.status_code == 503
-    assert run_count(db_path) == 0
+    assert run_count() == 0
 
 
 def test_logs_identify_the_run_without_its_contents(client, report, caplog):

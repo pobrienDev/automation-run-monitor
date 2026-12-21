@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 from monitor.models import Job, Run
+from monitor.status import Evaluation, State
 from monitor.timestamps import (
     MAX_US,
     MICROS_PER_SECOND,
@@ -122,6 +123,50 @@ class RunReport(BaseModel):
         )
 
 
+class JobSummary(BaseModel):
+    job_key: str
+    name: str
+    description: str
+    anchor_at: TimestampOut
+    interval_seconds: int
+    grace_seconds: int
+    state: State
+    evaluated_slot: TimestampOut
+    deadline_at: TimestampOut
+    next_scheduled_for: TimestampOut
+    evaluated_run_id: UUID | None
+    last_success_at: TimestampOut | None
+
+    @classmethod
+    def from_row(
+        cls, job: Job, evaluation: Evaluation, last_success_us: int | None
+    ) -> Self:
+        return cls(
+            job_key=job.job_key,
+            name=job.name,
+            description=job.description,
+            anchor_at=job.anchor_at_us,
+            interval_seconds=job.interval_seconds,
+            grace_seconds=job.grace_seconds,
+            state=evaluation.state,
+            evaluated_slot=evaluation.slot_us,
+            deadline_at=evaluation.deadline_us,
+            next_scheduled_for=evaluation.next_slot_us,
+            evaluated_run_id=evaluation.run_id and UUID(evaluation.run_id),
+            last_success_at=last_success_us,
+        )
+
+
+class JobList(BaseModel):
+    as_of: TimestampOut
+    items: list[JobSummary]
+
+
+class JobRead(BaseModel):
+    as_of: TimestampOut
+    job: JobSummary
+
+
 class RunSummary(BaseModel):
     run_id: UUID
     job_key: str
@@ -135,29 +180,45 @@ class RunSummary(BaseModel):
     duration_ms: int
     reported_late: bool
 
+    @classmethod
+    def from_row(cls, run: Run, grace_seconds: int) -> Self:
+        return cls(**cls._fields(run, grace_seconds))
+
+    @classmethod
+    def _fields(cls, run: Run, grace_seconds: int) -> dict[str, object]:
+        deadline_us = run.scheduled_for_us + grace_seconds * MICROS_PER_SECOND
+        return {
+            "run_id": UUID(run.run_id),
+            "job_key": run.job_key,
+            "scheduled_for": run.scheduled_for_us,
+            "started_at": run.started_at_us,
+            "finished_at": run.finished_at_us,
+            "received_at": run.received_at_us,
+            "status": run.status,
+            "summary": run.summary,
+            "records_processed": run.records_processed,
+            "duration_ms": (run.finished_at_us - run.started_at_us) // 1000,
+            "reported_late": run.received_at_us > deadline_us,
+        }
+
 
 class RunDetail(RunSummary):
     error_message: str | None
     log_excerpt: str | None
 
     @classmethod
-    def from_row(cls, run: Run, grace_seconds: int) -> Self:
-        deadline_us = run.scheduled_for_us + grace_seconds * MICROS_PER_SECOND
-        return cls(
-            run_id=UUID(run.run_id),
-            job_key=run.job_key,
-            scheduled_for=run.scheduled_for_us,
-            started_at=run.started_at_us,
-            finished_at=run.finished_at_us,
-            received_at=run.received_at_us,
-            status=run.status,
-            summary=run.summary,
-            records_processed=run.records_processed,
-            duration_ms=(run.finished_at_us - run.started_at_us) // 1000,
-            reported_late=run.received_at_us > deadline_us,
-            error_message=run.error_message,
-            log_excerpt=run.log_excerpt,
-        )
+    def _fields(cls, run: Run, grace_seconds: int) -> dict[str, object]:
+        return super()._fields(run, grace_seconds) | {
+            "error_message": run.error_message,
+            "log_excerpt": run.log_excerpt,
+        }
+
+
+class RunPage(BaseModel):
+    items: list[RunSummary]
+    limit: int
+    offset: int
+    total: int
 
 
 class Health(BaseModel):

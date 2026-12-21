@@ -3,6 +3,9 @@
 from sqlalchemy import ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from monitor.status import Schedule
+from monitor.timestamps import MICROS_PER_SECOND
+
 
 class Base(DeclarativeBase):
     type_annotation_map = {str: Text}
@@ -17,6 +20,14 @@ class Job(Base):
     anchor_at_us: Mapped[int]
     interval_seconds: Mapped[int]
     grace_seconds: Mapped[int]
+
+    @property
+    def schedule(self) -> Schedule:
+        return Schedule(
+            first_us=self.anchor_at_us,
+            interval_us=self.interval_seconds * MICROS_PER_SECOND,
+            grace_us=self.grace_seconds * MICROS_PER_SECOND,
+        )
 
 
 class Run(Base):
@@ -38,3 +49,11 @@ class Run(Base):
     records_processed: Mapped[int | None]
     error_message: Mapped[str | None]
     log_excerpt: Mapped[str | None]
+
+    def same_report(self, other: "Run") -> bool:
+        """Compare everything the client sent, ignoring when it was received."""
+        return all(
+            getattr(self, column.key) == getattr(other, column.key)
+            for column in Run.__table__.columns
+            if column.key != "received_at_us"
+        )
