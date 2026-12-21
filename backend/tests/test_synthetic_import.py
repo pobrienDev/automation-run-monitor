@@ -65,6 +65,9 @@ def test_accepted_variations(run_import, content):
         (HEADER + " L001 ,A,true\nL001,B,true\n", "Duplicate learner_id on CSV line 3"),
         # A quoted line break makes records and lines differ.
         (HEADER + 'L001,"A\nB",true\nL001,C,true\n', "Duplicate learner_id on CSV line 4"),
+        # A record that spans lines is named by its first one.
+        (HEADER + 'L001,A,true\nL001,"B\nC",true\n', "Duplicate learner_id on CSV line 3"),
+        (HEADER + 'L001,A,true\nL002,"B\nC",true,"', "Malformed CSV on line 3"),
         (HEADER + 'L001,"DEMO01,true\n', "Malformed CSV on line 2"),
         (HEADER + 'L001,"DEMO"01,true\n', "Malformed CSV on line 2"),
         (HEADER + f"L001,{'x' * 200_000},true\n", "Malformed CSV on line 2"),
@@ -80,3 +83,7 @@ def test_unreadable_file_does_not_reveal_its_path(tmp_path):
     with pytest.raises(JobFailure) as missing:
         import_enrollments(str(tmp_path / "absent.csv"), JobLog())
     assert str(missing.value) == "CSV could not be read (FileNotFoundError)"
+    with pytest.raises(JobFailure) as directory:
+        import_enrollments(str(tmp_path), JobLog())
+    assert str(directory.value).startswith("CSV could not be read (")
+    assert str(tmp_path) not in str(directory.value)

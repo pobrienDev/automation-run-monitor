@@ -87,9 +87,10 @@ python -m monitor.synthetic_import --job-key synthetic-reconcile \
   --scheduled-for current \
   --csv ../fixtures/enrollment-good.csv
 curl http://127.0.0.1:8000/api/v1/jobs/synthetic-reconcile
+curl http://127.0.0.1:8000/api/v1/jobs/synthetic-reconcile/runs
 ```
 
-The job changes to `healthy`, and its run is marked `reported_late`.
+The job changes to `healthy`, and its newest run is marked `reported_late`.
 
 Do the walkthrough within 23 hours of seeding, before the next daily slot begins. To start over, stop
 the API, point `MONITOR_DB_PATH` at a new file, and run the migration and seed again. The seed refuses
@@ -128,7 +129,10 @@ begun. For a delayed run that belongs to an earlier slot, pass that slot's time 
 | --- | --- |
 | 0 | The job succeeded and the monitor has the report. |
 | 1 | The job failed and the monitor has the report. |
-| 2 | The job did not run, because of invalid options or settings or no current slot, or the monitor did not confirm the report. |
+| 2 | The job did not run, or it ran but the monitor did not confirm the report. The error says which. |
+
+A job does not run if its options or settings are invalid, or if `current` cannot be resolved because
+the API is unreachable or no slot has begun.
 
 If the connection drops or the API is busy, the reporter sends the same report up to three times. That
 is safe because the API stores an identical report only once.
@@ -148,7 +152,8 @@ With cron:
 
 Cron uses the machine's time zone. If yours is offset from UTC by a part of an hour, adjust the minute.
 Before relying on the schedule, run the same command by hand with the API running and check that it
-exits with 0.
+exits with 0. If this hour's slot already has a report, the API refuses another and the command exits
+with 2, so wait for the next hour or register a separate job to test with.
 
 ### One report per slot
 
@@ -241,7 +246,7 @@ python -m pytest
 - **Retries skip the clock checks.** An existing run ID is resolved before any check against the
   current time, so a retry gets the same answer however late it arrives.
 - **A missing input file is a failed job.** The importer reports it, so it shows as Failed with a
-  reason. Only mistakes in the command or its settings stop a run before it starts.
+  reason. A run stops before it starts only when its command, settings, or slot cannot be resolved.
 - **Reports leave out sensitive detail.** Messages name a CSV line, never its contents or the file's
   path. The traceback of an unexpected error is printed locally and not sent.
 - **The reporter ignores proxy settings.** The API is local, and a proxy would see the write token.

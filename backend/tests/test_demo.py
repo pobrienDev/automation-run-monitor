@@ -1,14 +1,17 @@
 """The demo seed, and the importer reporting to the real API."""
 
 import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from alembic import command
 from fastapi.testclient import TestClient
 
-from monitor import demo, reporter
+from monitor import db, demo, reporter
 from monitor.api import create_app
+from monitor.db import DatabaseError
 from monitor.demo import main as demo_cli
 from monitor.jobs import main as jobs_cli
 from monitor.synthetic_import import main as import_cli
@@ -67,6 +70,8 @@ def test_seed_shows_all_four_states(seeded):
     reconcile = seeded.get(f"{JOBS}/synthetic-reconcile").json()["job"]
     assert reconcile["evaluated_slot"] == SLOT
     assert reconcile["last_success_at"] == "2026-01-14T10:00:04Z"
+    for job in seeded.get(JOBS).json()["items"]:
+        assert (job["interval_seconds"], job["grace_seconds"]) == (86_400, 300)
     upcoming = seeded.get(f"{JOBS}/synthetic-upcoming").json()["job"]
     assert upcoming["anchor_at"] == "2026-01-16T10:15:00Z"
 
@@ -164,12 +169,62 @@ def test_seed_uses_the_clock_by_default(db_path):
     assert sorted(states(live).values()) == ["failed", "healthy", "overdue", "pending"]
 
 
-@pytest.mark.usefixtures("registered_job")
+OWN_JOB = "INSERT INTO jobs VALUES ('own-job', 'Own', 'Not from the seed', 0, 60, 0)"
+
+
 def test_seed_refuses_a_database_with_jobs(db_path, capsys):
+    connection = sqlite3.connect(db_path)
+    connection.execute(OWN_JOB)
+    connection.commit()
+    connection.close()
     before = stored(db_path)
     assert demo_cli(["seed"]) == 2
     assert "already contains jobs" in capsys.readouterr().err
     assert stored(db_path) == before
+
+
+def test_seed_sees_a_job_being_added_at_the_same_time(db_path):
+    other = sqlite3.connect(db_path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute(OWN_JOB)
+    with ThreadPoolExecutor(1) as pool:
+        seeding = pool.submit(demo.seed, demo.demo_jobs(parse_timestamp(NOW)), db_path)
+        time.sleep(0.2)
+        other.execute("COMMIT")
+        with pytest.raises(DatabaseError, match="already contains jobs"):
+            seeding.result()
+    other.close()
+    assert len(stored(db_path)) == 1
+
+
+REGISTER = [
+    "register",
+    "--job-key=own-job",
+    "--name=Own",
+    "--description=Demo",
+    "--anchor-at=2026-01-15T00:00:00Z",
+    "--interval-seconds=60",
+    "--grace-seconds=0",
+]
+
+
+@pytest.mark.parametrize(("cli", "arguments"), [(demo_cli, ["seed"]), (jobs_cli, REGISTER)])
+def test_commands_explain_an_unusable_database(
+    db_path, tmp_path, monkeypatch, capsys, cli, arguments
+):
+    monkeypatch.setattr(db, "BUSY_TIMEOUT_MS", 50)
+    other = sqlite3.connect(db_path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    assert cli(arguments) == 2
+    assert "error: could not use" in (error := capsys.readouterr().err)
+    assert "database is locked" in error
+    other.close()
+
+    not_a_database = tmp_path / "notes.db"
+    not_a_database.write_text("These are notes, not a database. " * 100)
+    monkeypatch.setenv("MONITOR_DB_PATH", str(not_a_database))
+    assert cli(arguments) == 2
+    assert "file is not a database" in capsys.readouterr().err
 
 
 def test_seed_needs_a_migrated_database(tmp_path, monkeypatch, capsys):
