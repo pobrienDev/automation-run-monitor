@@ -6,8 +6,8 @@ Built with Python, FastAPI, SQLite, and React with TypeScript. All demo data is 
 
 ## Status
 
-Work in progress. The backend is complete: migration, job registration, API, reporter, a sample CSV
-import, and demo data. Still to come: the dashboard.
+Everything runs locally: the API, job registration, a reporter with a sample CSV import, demo data, and
+the dashboard.
 
 ## Backend setup
 
@@ -67,6 +67,28 @@ Check it at <http://127.0.0.1:8000/api/v1/health>. The API does not migrate on s
 | `MONITOR_WRITE_TOKEN` | Required by the API and the reporter, which must share the same value. |
 | `MONITOR_API_URL` | Where the reporter finds the API. Defaults to `http://127.0.0.1:8000`. |
 
+## Dashboard setup
+
+Requires Node.js 24. With the API running, in a second terminal from the repository root:
+
+```bash
+cd frontend
+npm ci
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+Open <http://127.0.0.1:5173>. The development server passes `/api` requests to
+`http://127.0.0.1:8000`, so the API must be on that port.
+
+| Page | Shows |
+| --- | --- |
+| `/` | A count and filter for each state, and every job with overdue and failed ones first. |
+| `/jobs/{job_key}` | Why the job is in its state, its schedule, and its run history. |
+| `/runs/{run_id}` | One run's outcome, times, error message, and log excerpt. |
+
+The jobs and job pages refresh every 30 seconds. If a refresh fails, the last data stays on screen with
+the time it was current. The filter and history page are kept in the address, so they survive a reload.
+
 ## Demo walkthrough
 
 The seed adds four daily jobs, one in each state:
@@ -78,19 +100,19 @@ The seed adds four daily jobs, one in each state:
 | `synthetic-reconcile` | Overdue | Yesterday's run succeeded, but today's never reported. |
 | `synthetic-upcoming` | Pending | Its first run is tomorrow. |
 
-In a second terminal, from `backend/` with the virtual environment active and the environment loaded,
-look at the overdue job, run it late, and look again:
+1. Open the dashboard. Overdue and failed jobs are listed first.
+2. Open **Synthetic validation**, then **View logs**, to see why it failed.
+3. Open **Synthetic reconcile**. It shows its last success and that no report arrived by the deadline.
+4. Run that job late. In another terminal, from `backend/` with the virtual environment active and the
+   environment loaded:
 
 ```bash
-curl http://127.0.0.1:8000/api/v1/jobs/synthetic-reconcile
 python -m monitor.synthetic_import --job-key synthetic-reconcile \
   --scheduled-for current \
   --csv ../fixtures/enrollment-good.csv
-curl http://127.0.0.1:8000/api/v1/jobs/synthetic-reconcile
-curl http://127.0.0.1:8000/api/v1/jobs/synthetic-reconcile/runs
 ```
 
-The job changes to `healthy`, and its newest run is marked `reported_late`.
+Choose **Refresh**. The job is now Healthy, and its newest run is labeled **Late report**.
 
 Do the walkthrough within 23 hours of seeding, before the next daily slot begins. To start over, stop
 the API, point `MONITOR_DB_PATH` at a new file, and run the migration and seed again. The seed refuses
@@ -232,6 +254,13 @@ From `backend/` with the virtual environment active:
 python -m pytest
 ```
 
+From `frontend/`, run the tests, then check the types and build:
+
+```bash
+npm test
+npm run build
+```
+
 ## Design decisions
 
 - **Times are integer microseconds.** Timestamps are stored as UTC epoch microseconds and converted
@@ -250,9 +279,13 @@ python -m pytest
 - **Reports leave out sensitive detail.** Messages name a CSV line, never its contents or the file's
   path. The traceback of an unexpected error is printed locally and not sent.
 - **The reporter ignores proxy settings.** The API is local, and a proxy would see the write token.
+- **The dashboard never shows an outdated answer.** Changing pages or refreshing abandons the request
+  before it, and a response for one page of history cannot appear on another.
+- **Color is never the only signal.** Every state has its name and its own icon.
 - **Constraints live in the migration.** The database enforces identity, ranges, and enum values
   even if a writer bypasses the API.
-- **Direct dependencies are pinned.** `backend/pyproject.toml` records the exact versions tested.
+- **Direct dependencies are pinned.** `backend/pyproject.toml` and `frontend/package.json` record the
+  exact versions tested.
 
 ## Limits
 
