@@ -1,11 +1,17 @@
 """The reporter against a scripted monitor: no network and no real waiting."""
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from monitor import reporter
+from monitor.api import create_app
 from monitor.reporter import JobFailure, JobLog, JobResult, run_job
 from monitor.synthetic_import import main
 from monitor.timestamps import parse_timestamp
@@ -80,6 +86,7 @@ def test_success_report(monitor):
     request = monitor.requests[0]
     assert str(request.url) == "http://127.0.0.1:8000/api/v1/runs"
     assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["Content-Type"] == "application/json"
     report = monitor.report
     assert report.pop("run_id")
     assert report == {
@@ -165,7 +172,7 @@ def test_exhausted_retries(monitor, capsys, problem, work):
     assert monitor.report["summary"] in output.out
 
 
-@pytest.mark.parametrize("status", [302, 400, 401, 404, 409, 422, 500])
+@pytest.mark.parametrize("status", [202, 204, 302, 400, 401, 404, 409, 422, 500])
 def test_refusals_are_not_retried(monitor, capsys, status):
     monitor.replies = [status]
     assert run() == 2
@@ -193,6 +200,15 @@ def test_long_text_is_cut_to_the_api_limits(monitor):
     assert report["log_excerpt"].endswith("x")
 
 
+@pytest.mark.parametrize("ending", ["\n", "\n \n"])
+def test_oversized_text_ending_in_a_newline_is_kept(ending):
+    log = JobLog()
+    log.write("x" * 5000 + ending)
+    assert "x" * 3000 in log.excerpt
+    log.write("last")
+    assert log.excerpt.endswith("last")
+
+
 def test_one_oversized_log_line_keeps_its_end():
     log = JobLog()
     log.write("start" + "x" * 5000 + "end")
@@ -211,10 +227,15 @@ def lookup(**changes) -> httpx.Response:
         # Inside the grace period, the slot that has begun is still the one to run.
         ("2026-01-15T10:00:00Z", "2026-01-15T10:00:00Z"),
         ("2026-01-15T09:59:59.999999Z", "2026-01-15T09:00:00Z"),
+        # A slot beginning at this very moment is not ahead of this machine.
+        ("2026-01-15T10:02:00Z", "2026-01-15T10:02:00Z"),
     ],
 )
 def test_current_slot_uses_the_server_clock(monitor, as_of, slot):
-    monitor.replies = [lookup(as_of=as_of), 503, 201]
+    job = LOOKUP["job"]
+    if slot == as_of == "2026-01-15T10:02:00Z":
+        job = job | {"anchor_at": slot}
+    monitor.replies = [lookup(as_of=as_of, job=job), 503, 201]
     assert run(scheduled_for="current") == 0
     methods = [(request.method, request.url.path) for request in monitor.requests]
     assert methods == [
@@ -274,6 +295,13 @@ def test_failed_lookup_stops_before_the_work(monitor, capsys, reply, message):
         ("MONITOR_API_URL", "ftp://hidden.example"),
         ("MONITOR_API_URL", "http://"),
         ("MONITOR_API_URL", "http://hidden:notaport"),
+        ("MONITOR_API_URL", "http://hidden..example"),
+        ("MONITOR_API_URL", f"http://{'hidden' * 11}.example"),
+        # These would replace the token, or change every path.
+        ("MONITOR_API_URL", "http://hidden:hidden@127.0.0.1"),
+        ("MONITOR_API_URL", "http://127.0.0.1/?hidden=1"),
+        ("MONITOR_API_URL", "http://127.0.0.1/#hidden"),
+        ("MONITOR_API_URL", "http://127.0.0.1/hidden\udcff"),
     ],
 )
 def test_bad_configuration_stops_before_the_work(monitor, monkeypatch, capsys, name, value):
@@ -323,3 +351,135 @@ def test_explicit_slot_is_normalized_and_skips_the_lookup(monitor, tmp_path):
     assert [request.method for request in monitor.requests] == ["POST"]
     assert monitor.report["scheduled_for"] == "2026-01-15T09:00:00Z"
     assert str(tmp_path) not in json.dumps(monitor.report)
+
+
+@pytest.fixture
+def accepts(db_path, registered_job):
+    """Whether the real API would accept a report's contents."""
+    now = parse_timestamp("2026-01-15T10:02:00Z")
+    app = create_app(db_path=db_path, write_token=TOKEN, clock=lambda: now)
+    client = TestClient(app)
+
+    def check(report: dict) -> bool:
+        response = client.post(
+            "/api/v1/runs",
+            json=report | {"job_key": registered_job},
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        return response.status_code == 201
+
+    return check
+
+
+@pytest.mark.parametrize("message", ["", "  ", " " * 600 + "late", "bad name \udcff"])
+def test_any_failure_message_can_be_reported(monitor, accepts, message):
+    def work(log: JobLog) -> JobResult:
+        raise JobFailure(message)
+
+    assert run(work) == 1
+    assert monitor.report["error_message"].strip()
+    assert accepts(monitor.report)
+
+
+@pytest.mark.parametrize("summary", ["", "  ", " " * 300 + "late", "bad name \udcff", "x" * 300])
+def test_any_success_summary_can_be_reported(monitor, accepts, summary):
+    def work(log: JobLog) -> JobResult:
+        log.write(summary)
+        return JobResult(summary)
+
+    assert run(work) == 0
+    assert monitor.report["status"] == "success"
+    assert accepts(monitor.report)
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        lambda log: None,
+        lambda log: "Done",
+        lambda log: JobResult(None),
+        lambda log: JobResult("Done", -1),
+        lambda log: JobResult("Done", 1.0),
+        lambda log: JobResult("Done", 2**31),
+        lambda log: JobResult("Done", {1}),
+        lambda log: sys.exit(0),
+        lambda log: sys.exit(1),
+    ],
+)
+def test_a_job_that_breaks_the_contract_is_reported_as_failed(monitor, accepts, work):
+    assert run(work) == 1
+    assert monitor.report["summary"] == "Work failed unexpectedly"
+    assert accepts(monitor.report)
+
+
+def test_interrupted_delivery_leaves_the_outcome_in_the_local_log(monitor, monkeypatch, capsys):
+    def interrupt(seconds: int) -> None:
+        raise KeyboardInterrupt
+
+    monitor.replies = [503]
+    monkeypatch.setattr(reporter.time, "sleep", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        run()
+    assert "Not confirmed by the monitor: run" in capsys.readouterr().out
+
+
+def test_delivery_does_not_wait_for_the_response_body(monitor):
+    class Endless(httpx.SyncByteStream):
+        def __iter__(self):
+            pytest.fail("the body was read")
+
+    monitor.replies = [httpx.Response(201, stream=Endless())]
+    assert run() == 0
+
+
+# Run in a process of its own, because the failures happen at exit too.
+SCRIPT = r"""
+import sys
+import httpx
+from monitor import reporter
+
+sent = []
+replies = [503, 201]
+transport = httpx.MockTransport(
+    lambda request: (sent.append(request.content), httpx.Response(replies.pop(0)))[1]
+)
+reporter.open_client = lambda: httpx.Client(transport=transport, base_url="http://test")
+reporter.time.sleep = lambda seconds: None
+
+def work(log):
+    log.write("Checked \u2713")
+    return reporter.JobResult("Done")
+
+code = reporter.run_job(job_key="a-job", scheduled_for=0, label="Work", work=work)
+assert len(sent) == 2 and b'"success"' in sent[1] and rb"Checked \u2713" in sent[1]
+sys.exit(code)
+"""
+
+
+@pytest.mark.parametrize("broken", ["stdout", "stderr"])
+def test_a_broken_output_pipe_does_not_lose_the_report(broken):
+    reader, writer = os.pipe()
+    os.close(reader)
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} | {broken: writer}
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", SCRIPT],
+            check=False,
+            cwd=Path(__file__).parents[1],
+            **streams,
+        )
+    finally:
+        os.close(writer)
+    assert result.returncode == 0, result.stderr
+
+
+def test_output_encoding_does_not_change_the_outcome():
+    result = subprocess.run(
+        [sys.executable, "-c", SCRIPT],
+        check=False,
+        cwd=Path(__file__).parents[1],
+        env=os.environ | {"PYTHONIOENCODING": "ascii"},
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert rb"Checked \u2713" in result.stdout

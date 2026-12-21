@@ -27,8 +27,21 @@ def write_token(value: str | None = None) -> str:
 def api_url() -> httpx.URL:
     try:
         url = httpx.URL(os.environ.get("MONITOR_API_URL", "").strip() or DEFAULT_API_URL)
-    except httpx.InvalidURL:
+        # Looking up a malformed host name fails here instead of after the job.
+        url.raw_host.decode("ascii").encode("idna")
+    except (httpx.InvalidURL, UnicodeError):
         url = httpx.URL("")
-    if url.scheme not in ("http", "https") or not url.host:
-        raise ConfigError(f"MONITOR_API_URL must be a URL such as {DEFAULT_API_URL}")
+    # httpx would send a user name in place of the write token, and would add
+    # request paths after a query.
+    if (
+        url.scheme not in ("http", "https")
+        or not url.host
+        or url.userinfo
+        or url.query
+        or url.fragment
+    ):
+        raise ConfigError(
+            f"MONITOR_API_URL must be a URL such as {DEFAULT_API_URL}, "
+            "without a user name, query, or fragment"
+        )
     return url
