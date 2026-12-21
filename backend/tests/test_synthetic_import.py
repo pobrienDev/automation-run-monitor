@@ -62,6 +62,7 @@ def test_accepted_variations(run_import, content):
         (HEADER + "L001,DEMO01,yes\n", "active must be true or false on CSV line 2"),
         (HEADER + "L001,DEMO01,\n", "active must be true or false on CSV line 2"),
         (HEADER + "L001,A,true\n L001 ,B,true\n", "Duplicate learner_id on CSV line 3"),
+        (HEADER + " L001 ,A,true\nL001,B,true\n", "Duplicate learner_id on CSV line 3"),
         # A quoted line break makes records and lines differ.
         (HEADER + 'L001,"A\nB",true\nL001,C,true\n', "Duplicate learner_id on CSV line 4"),
         (HEADER + 'L001,"DEMO01,true\n', "Malformed CSV on line 2"),
