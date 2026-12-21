@@ -2,7 +2,7 @@
 
 A dashboard that shows when scheduled Python jobs succeed, fail, or miss their reporting deadline.
 
-![The dashboard with one overdue, one failed, one pending, and one healthy job](docs/images/dashboard.png)
+![Demo: the dashboard shows an overdue job, the job is run late from a terminal, and it turns healthy with a late report label](docs/images/demo.gif)
 
 A job that fails can say so. A job that never starts, crashes, or loses its connection says nothing.
 This monitor knows when each job should have reported, so silence shows up as **Overdue**.
