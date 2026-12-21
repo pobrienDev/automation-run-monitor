@@ -4,8 +4,8 @@ A dashboard that shows when scheduled Python jobs succeed, fail, or miss their r
 
 ![Demo: the dashboard shows an overdue job, the job is run late from a terminal, and it turns healthy with a late report label](docs/images/demo.gif)
 
-A job that fails can say so. A job that never starts, crashes, or loses its connection says nothing.
-This monitor knows when each job should have reported, so silence shows up as **Overdue**.
+A job that fails can say so. A job that never starts, is killed partway, or loses its connection says
+nothing. This monitor knows when each job should have reported, so silence shows up as **Overdue**.
 
 Built with Python, FastAPI, SQLite, and React with TypeScript. It runs locally, and all demo data is
 synthetic. The [case study](docs/case-study.md) covers the problem and the main tradeoff.
@@ -23,9 +23,9 @@ flowchart LR
 | Part | Responsibility |
 | --- | --- |
 | Scheduler | Starts jobs. The monitor never does. |
-| Reporter | Runs the job once, works out which slot it is for, and delivers one report, retrying safely. |
+| Reporter | Determines the slot, runs the job once, and delivers one report, retrying safely. |
 | API | Checks and stores reports, and works out each job's state from the clock whenever it is asked. |
-| SQLite | Holds job definitions and reports. Alembic migrations create the tables and their constraints. |
+| SQLite | Holds job definitions and reports. An Alembic migration creates the tables and their constraints. |
 | Dashboard | Shows states, history, and logs. It only reads. |
 
 ## Backend setup
@@ -62,9 +62,19 @@ uvicorn monitor.api:create_app --factory --host 127.0.0.1 --port 8000
 
 Check it at <http://127.0.0.1:8000/api/v1/health>. The API does not migrate on startup.
 
+The API keeps that terminal busy. To run a backend command in a new one, go to `backend/` and load the
+environment again first:
+
+```bash
+source .venv/bin/activate
+set -a
+source .env
+set +a
+```
+
 | Variable | Usage |
 | --- | --- |
-| `MONITOR_DB_PATH` | SQLite file shared by the API, migrations, and CLIs. Defaults to `./monitor.db`. |
+| `MONITOR_DB_PATH` | SQLite file used by the API, the migration, and the `monitor.jobs` and `monitor.demo` commands. Defaults to `./monitor.db`. |
 | `MONITOR_WRITE_TOKEN` | Required by the API and the reporter, which must share the same value. |
 | `MONITOR_API_URL` | Where the reporter finds the API. Defaults to `http://127.0.0.1:8000`. |
 
@@ -88,8 +98,10 @@ Open <http://127.0.0.1:5173>. The development server passes `/api` requests to
 | `/jobs/{job_key}` | Why the job is in its state, its schedule, and its run history. |
 | `/runs/{run_id}` | One run's outcome, times, error message, and log excerpt. |
 
-The jobs and job pages refresh every 30 seconds. If a refresh fails, the last data stays on screen with
-the time it was current. The filter and history page are kept in the address, so they survive a reload.
+The jobs and job pages refresh every 30 seconds. A run page does not, because a stored run never changes.
+If a refresh fails, the last data stays on screen with a message saying so. The **Updated** time is for
+the job or job list, so run history that failed to refresh can be older than it. The filter and history
+page are kept in the address, so they survive a reload.
 
 ## Demo walkthrough
 
@@ -105,8 +117,8 @@ The seed adds four daily jobs, one in each state:
 1. Open the dashboard. Overdue and failed jobs are listed first.
 2. Open **Synthetic validation**, then **View logs**, to see why it failed.
 3. Open **Synthetic reconcile**. It shows its last success and that no report arrived by the deadline.
-4. Run that job late. In another terminal, from `backend/` with the virtual environment active and the
-   environment loaded:
+4. Run that job late. In another terminal, from `backend/` with the
+   [environment loaded](#backend-setup):
 
 ```bash
 python -m monitor.synthetic_import --job-key synthetic-reconcile \
@@ -116,13 +128,13 @@ python -m monitor.synthetic_import --job-key synthetic-reconcile \
 
 Choose **Refresh**. The job is now Healthy, and its newest run is labeled **Late report**.
 
-Do the walkthrough within 23 hours of seeding, before the next daily slot begins. To start over, stop
-the API, point `MONITOR_DB_PATH` at a new file, and run the migration and seed again. The seed refuses
-a database that already has jobs.
+Do the walkthrough within 23 hours of seeding, before the next daily slot begins. To start over, stop the
+API, set `MONITOR_DB_PATH` in `.env` to a new file, load `.env` again, run the migration and seed, and
+start the API. The seed refuses a database that already has jobs.
 
 ## Register a job
 
-From `backend/` with the virtual environment active and the environment loaded:
+From `backend/` with the [environment loaded](#backend-setup):
 
 ```bash
 python -m monitor.jobs register --job-key hourly-import \
@@ -145,8 +157,8 @@ python -m monitor.synthetic_import --job-key hourly-import \
   --csv ../fixtures/enrollment-good.csv
 ```
 
-`--scheduled-for` names the slot the run is for. `current` asks the API for the latest slot that has
-begun. For a delayed run that belongs to an earlier slot, pass that slot's time instead, such as
+`--scheduled-for` names the slot the run is for. `current` means the latest slot that has begun, by the
+API's clock. For a delayed run that belongs to an earlier slot, pass that slot's time instead, such as
 `2026-01-15T10:00:00Z`. Either way the slot is fixed before the work starts.
 
 | Exit code | Meaning |
@@ -182,11 +194,15 @@ with 2, so wait for the next hour or register a separate job to test with.
 
 ### One report per slot
 
-Running a job again after its slot has a report creates a new run, which the API refuses with a 409,
-even if the first run failed. The recorded failure stays, and the next slot can succeed. Sending the
-same report again is different: that is a retry, and it is always accepted.
+Running a job again after its slot has a report creates a new run, which the API refuses with a 409, even
+if the first run failed. The job itself does run again; only its report is refused. The recorded failure
+stays, and the next slot can succeed. Sending a report that is already stored is different: that is a
+retry, and the API returns the original instead of refusing it.
 
 ## Submit a report directly
+
+This uses the `hourly-import` job registered above, in a terminal with the
+[environment loaded](#backend-setup):
 
 ```bash
 curl -i http://127.0.0.1:8000/api/v1/runs \
@@ -205,22 +221,23 @@ curl -i http://127.0.0.1:8000/api/v1/runs \
 curl http://127.0.0.1:8000/api/v1/runs/85fa8156-af15-4517-b4f0-1a384453a24a
 ```
 
-One terminal report is accepted per job and schedule slot. Sending the identical report again returns
-the original with a 200, so a client can safely retry when a response is lost. Changing any field, or
-reporting the same slot under another run ID, returns a 409.
+One final report is accepted per job and schedule slot. Sending the identical report again returns the
+original with a 200, so a client can safely retry when a response is lost. A valid report that reuses a run
+ID with different contents, or reports a taken slot under another run ID, gets a 409.
 
 ## API
 
-| Route | Returns |
+| Route | What it does |
 | --- | --- |
-| `POST /api/v1/runs` | Stores one report. The only route that needs the write token. |
-| `GET /api/v1/runs/{run_id}` | One run, with its error message and log excerpt. |
-| `GET /api/v1/jobs` | Every job with its current state. |
-| `GET /api/v1/jobs/{job_key}` | One job with its current state. |
-| `GET /api/v1/jobs/{job_key}/runs` | A job's runs, newest slot first. Takes `limit` (1-100, default 20) and `offset`. |
-| `GET /api/v1/health` | 200 when the database is ready, otherwise 503. |
+| `POST /api/v1/runs` | Stores one report and returns it. The only route that needs the write token. |
+| `GET /api/v1/runs/{run_id}` | Returns one run, with its error message and log excerpt. |
+| `GET /api/v1/jobs` | Returns every job with its current state. |
+| `GET /api/v1/jobs/{job_key}` | Returns one job with its current state. |
+| `GET /api/v1/jobs/{job_key}/runs` | Returns a job's runs, newest slot first. Takes `limit` (1-100, default 20) and `offset`. |
+| `GET /api/v1/health` | Returns 200 when the database is ready, otherwise 503. |
 
-Interactive documentation is at <http://127.0.0.1:8000/docs> while the API is running.
+Interactive documentation is at <http://127.0.0.1:8000/docs> while the API is running. That page
+loads its scripts from the internet.
 
 ## State rules
 
@@ -244,10 +261,11 @@ For an hourly job anchored at 09:00 with five minutes of grace and no reports:
 
 A late report still counts: a success for the 10:00 slot received at 10:06 makes the job Healthy, and
 the run is marked `reported_late`. Overdue only means that no report arrived. The scheduler may have
-missed the run, the job may have crashed, or the report may have been lost.
+missed the run, the job may have been killed, or the report may have been lost.
 
-The tests for these rules are in [test_status.py](backend/tests/test_status.py), and those for safe
-retries are in [test_replay.py](backend/tests/test_replay.py).
+The tests for these rules are in [test_status.py](backend/tests/test_status.py), with the late label in
+[test_api.py](backend/tests/test_api.py). Those for safe retries are in
+[test_replay.py](backend/tests/test_replay.py).
 
 ## Tests
 
@@ -267,28 +285,29 @@ npm run build
 ## Design decisions
 
 - **Times are integer microseconds.** Timestamps are stored as UTC epoch microseconds and converted
-  with integer arithmetic, so no value is rounded through a float. More than six fractional digits
-  is rejected instead of silently truncated.
-- **Validation errors omit the rejected input.** The API keeps FastAPI's `detail` list but returns
-  only `type`, `loc`, and `msg`, so report contents are not echoed back.
-- **State is calculated, not stored.** Each read samples the clock once and applies the rules in
-  `backend/monitor/status.py`, so a job becomes overdue on time without a background process.
+  with integer arithmetic, so no value is rounded through a float. Timestamps with   more than six
+  fractional digits are rejected instead of silently truncated.
+- **Validation errors omit the rejected values.** The API keeps FastAPI's `detail` list but returns
+  only `type`, `loc`, and `msg`, without the `input` field that would repeat report contents.
+- **State is calculated, not stored.** Each read of a job's state samples the clock once and applies the
+  rules in   `backend/monitor/status.py`, so a job becomes overdue on time without a background process.
 - **Each read uses one database snapshot.** A report that arrives partway through a read cannot make
   the response contradict itself.
 - **Retries skip the clock checks.** An existing run ID is resolved before any check against the
   current time, so a retry gets the same answer however late it arrives.
 - **A missing input file is a failed job.** The importer reports it, so it shows as Failed with a
-  reason. A run stops before it starts only when its command, settings, or slot cannot be resolved.
-- **Reports leave out sensitive detail.** Messages name a CSV line, never its contents or the file's
-  path. The traceback of an unexpected error is printed locally and not sent.
+  reason. Only a problem with the command, settings, or slot stops a run before it starts.
+- **The example's reports leave out sensitive detail.** The importer's messages can name a CSV line, but
+  not its contents or the file's path. The traceback of an unexpected error is printed locally and not
+  sent. A job you write must keep its own messages safe, because they are sent as written.
 - **The reporter ignores proxy settings.** The API is local, and a proxy would see the write token.
 - **An old answer never replaces a newer one.** Changing pages or refreshing abandons the request before
   it, and a response for one page of history cannot appear on another.
-- **A dashboard page change acts like a page load.** It starts at the top with keyboard focus on the new
-  content, although the browser never reloads.
+- **Opening a dashboard page acts like a page load.** It starts at the top with keyboard focus on the new
+  content, although the browser never reloads. **View logs** goes to the log instead.
 - **Color is never the only signal.** Every state has its name and its own icon.
-- **Constraints live in the migration.** The database enforces identity, ranges, and enum values
-  even if a writer bypasses the API.
+- **Constraints live in the migration.** The database enforces unique run IDs, one report per   slot,
+  number ranges, and allowed statuses even if a writer bypasses the API.
 - **Direct dependencies are pinned.** `backend/pyproject.toml` and `frontend/package.json` record the
   exact versions tested.
 
@@ -298,7 +317,7 @@ npm run build
 | --- | --- |
 | SQLite | One local file, no server to install, and constraints that settle races between reports. |
 | FastAPI and Pydantic | One set of typed rules validates requests, job definitions, and seeded data. |
-| SQLAlchemy and Alembic | Tables change only through reviewed migrations, which run as one transaction. |
+| SQLAlchemy and Alembic | A versioned migration creates the tables, in one transaction. |
 | HTTPX | Clear timeouts and error types, which the retry rules depend on. |
 | React Router | Every job and run has an address that survives a reload. |
 | No data-fetching library | The refresh rules fit in one small hook, `frontend/src/useResource.ts`. |
@@ -307,10 +326,10 @@ npm run build
 
 - **Local only.** Reads are not authenticated, so keep the API and dashboard on loopback addresses.
   Hosting them elsewhere would need viewer sign-in and encrypted connections.
-- **One report per slot.** Rerunning a failed job for the same slot is refused, so the failure stays.
+- **One report per slot.** A second report for the same slot is refused, so a failure stays in the history.
 - **Fixed UTC intervals.** There are no cron expressions, calendars, or local time zones.
 - **Finished runs only.** A job in progress looks the same as one that has not started.
-- **No alerts.** Someone has to look at the dashboard.
+- **No alerts.** Someone has to check the dashboard.
 
 ## License
 
