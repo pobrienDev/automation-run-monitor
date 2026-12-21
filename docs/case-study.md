@@ -8,14 +8,14 @@ so the monitor has to know what to expect and when.
 
 ## My role
 
-I directed the build from a written plan. Each piece of work went through its own pull request, and I
-decided when to run a review, which problems to fix, and when to merge. I also made passing tests a
-requirement for every merge to `main`.
+I directed the build from a written plan. After the first commit, every change went through a pull request,
+and I decided when to run a review, which problems to fix, and when to merge. All of them passed their tests
+before merging, and partway through I had GitHub enforce that.
 
 ## Problem
 
-Scheduled jobs go wrong in two ways. Some fail loudly, with an error someone can read. Others just stop:
-the scheduler is off, the machine was asleep, or the process died before it could log anything. The
+Scheduled jobs go wrong in two ways. Some fail loudly, with an error someone can read. Others just go
+silent: the scheduler is off, the machine was asleep, or the process died before it could log anything. The
 second kind is worse, because nothing announces it.
 
 An operator needs three answers quickly: which job needs attention, which scheduled time is affected, and
@@ -28,7 +28,9 @@ it sends one report. The monitor compares the reports with the schedule:
 
 - A report arrived: the job is **Healthy** or **Failed**.
 - The grace period ended with no report: the job is **Overdue**.
-- The first grace period is not over yet: the job is **Pending**.
+- The first run is not due yet, or its grace period is still open: the job is **Pending**.
+
+When a new slot begins, the job keeps its previous state until that slot reports or its grace period ends.
 
 State is worked out from the clock on every read instead of being stored. No background process has to be
 running for a job to become overdue on time.
@@ -52,19 +54,20 @@ The rules that matter most have direct tests:
   deadline, and a missed run stays visible through the next grace period.
 - [Safe retries](../backend/tests/test_replay.py): an identical report sent twice, even at the same
   moment, is stored once.
-- [Every outcome is reported](../backend/tests/test_reporter.py): dropped connections, errors inside
-  the job, and lost local output.
+- [Reporting through problems](../backend/tests/test_reporter.py): a dropped connection is retried, an
+  error inside the job is reported as a failure, and losing local output does not stop the report.
 
 ## Tradeoff
 
-The monitor accepts exactly one final report per job and scheduled slot, and a report never changes.
+The monitor accepts at most one final report per job and scheduled slot, and a report never changes.
 
 **What that buys.** History is predictable: one slot, one outcome. Retrying is safe, because the monitor
 can tell the same report sent twice from two runs competing for one slot. A database constraint settles
-that race, so it holds even when both arrive together.
+that race, so only one is stored even when both arrive together.
 
-**What it costs.** Rerunning a failed job for the same slot is refused, so the failure stays on record
-until the next slot succeeds. A job in progress is invisible.
+**What it costs.** If a failed job is rerun for the same slot, the new report is refused. The failure
+stays in the history, and the job shows Failed until the next slot reports or is missed. A job in progress
+is invisible.
 
 Tracking several attempts per slot, live progress, or irregular calendars would each need more rules:
 which attempt counts, when a silent job is presumed dead, and what "on time" means when intervals vary.
@@ -72,17 +75,19 @@ which attempt counts, when a silent job is presumed dead, and what "on time" mea
 ## A bug worth explaining
 
 After one merge, a dashboard test failed even though the same files had just passed. The merge only added a
-license, so the test itself was unreliable.
+license, so the change was not the cause.
 
 Opening a run through **View logs** should move keyboard focus to the log. The page did that a moment after
-the text appeared, and the test sometimes checked in between. In 1,500 page loads, focus was late once.
+the text appeared, and the test sometimes checked in between. In 1,500 simulated page loads, focus was late
+once, and it always arrived in the end.
 
-Once in 1,500 is too rare to prove a fix by rerunning the test. With that step slowed down on
-purpose, the old code failed ten times out of ten and the new code passed every time. The
+A failure that rare can hide through many reruns, so passing again would prove little. With that step
+slowed down on purpose, the old code failed ten times out of ten and the new code passed every time. The
 [fix](https://github.com/pobrienDev/automation-run-monitor/pull/8) moves focus in the same step that shows
-the page.
+the run.
 
 ## Next steps
 
-I would add alerts first, when a job becomes overdue or fails, because today someone has to be looking at
-the dashboard. After that: several attempts per slot, and sign-in so the dashboard can be hosted.
+I would add alerts first, when a job becomes overdue or fails, because today someone has to check the
+dashboard. After that: several attempts per slot, and sign-in, which the dashboard needs before it can be
+hosted.
