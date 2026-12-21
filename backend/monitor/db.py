@@ -20,8 +20,8 @@ def create_db_engine(path: str) -> Engine:
         # Keep report contents out of exception text and logs.
         hide_parameters=True,
         # A capped pool can deadlock the API: requests holding a connection wait
-        # for a worker thread while every thread waits for a connection. The
-        # thread limit already bounds how many are open.
+        # for a worker thread while every thread waits for a connection. Without
+        # a cap, each request in flight can hold one connection.
         max_overflow=-1,
     )
 
