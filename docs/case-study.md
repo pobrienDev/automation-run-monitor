@@ -2,8 +2,9 @@
 
 ## Why I built this
 
-I wanted something new to work on. I picked this because the problem is easy to explain but has real
-decisions in it: how do you notice something that didn't happen?
+I wanted something new to work on, and this project starts with a hard question: how do you notice
+something that didn't happen? A failed job leaves an error behind. A job that never started leaves nothing,
+so the monitor has to know what to expect and when.
 
 ## My role
 
