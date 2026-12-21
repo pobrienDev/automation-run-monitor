@@ -1,5 +1,16 @@
 # Case study: noticing the job that never ran
 
+## Why I built this
+
+I wanted something new to work on. I picked this because the problem is easy to explain but has real
+decisions in it: how do you notice something that didn't happen?
+
+## My role
+
+I directed the build and used Claude Code, an AI coding tool, to write the code from a written build plan.
+Each piece of work went through its own pull request. I decided when to run a review, which problems to
+fix, and when to merge. I also made passing tests a requirement for every merge to `main`.
+
 ## Problem
 
 Scheduled jobs go wrong in two ways. Some fail loudly, with an error someone can read. Others just stop:
@@ -57,7 +68,20 @@ until the next slot succeeds. A job in progress is invisible.
 Tracking several attempts per slot, live progress, or irregular calendars would each need more rules:
 which attempt counts, when a silent job is presumed dead, and what "on time" means when intervals vary.
 
+## A bug worth explaining
+
+After one merge, a dashboard test failed even though the same files had just passed. The merge only added a
+license, so the test itself was unreliable.
+
+Opening a run through **View logs** should move keyboard focus to the log. The page did that a moment after
+the text appeared, and the test sometimes checked in between. In 1,500 page loads, focus was late once.
+
+Once in 1,500 is too rare to prove a fix by rerunning the test. With that step slowed down on
+purpose, the old code failed ten times out of ten and the new code passed every time. The
+[fix](https://github.com/pobrienDev/automation-run-monitor/pull/8) moves focus in the same step that shows
+the page.
+
 ## Next steps
 
-In rough order of value: alerts when a job becomes overdue or fails, several attempts per slot, and
-sign-in so the dashboard can be hosted.
+I would add alerts first, when a job becomes overdue or fails, because today someone has to be looking at
+the dashboard. After that: several attempts per slot, and sign-in so the dashboard can be hosted.
