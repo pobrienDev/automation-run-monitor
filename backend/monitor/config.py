@@ -39,6 +39,7 @@ def api_url() -> httpx.URL:
         or url.userinfo
         or url.query
         or url.fragment
+        or (url.port is not None and not 0 < url.port < 65536)
     ):
         raise ConfigError(
             f"MONITOR_API_URL must be a URL such as {DEFAULT_API_URL}, "

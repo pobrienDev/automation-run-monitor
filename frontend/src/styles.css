@@ -302,7 +302,7 @@ pre {
 }
 
 /* Below this, three full timestamps leave no room for the job's name. */
-@media (max-width: 64rem) {
+@media (max-width: 68rem) {
   table,
   tbody,
   tr,
@@ -333,7 +333,7 @@ pre {
 
   td {
     display: grid;
-    grid-template-columns: 6.5rem 1fr;
+    grid-template-columns: 5.5rem 1fr;
     gap: 0.5rem;
     padding: 0.3rem 0.9rem;
     border: 0;

@@ -239,7 +239,15 @@ test("stops refreshing after leaving the page", async () => {
   expect(requests).toHaveLength(1);
 });
 
-test.each([[{}], [[]], [null], ["text"]])("an answer of the wrong shape (%j) is an error", async (body) => {
+test.each([502, 504])("a proxy's HTTP %i means the monitor is not there", async (status) => {
+  serve({ [JOBS]: status });
+  open("/");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not load jobs. The monitor could not be reached.",
+  );
+});
+
+test.each([[{}], [[]], [null], ["text"], [{ items: null }], [{ items: {} }]])("an answer of the wrong shape (%j) is an error", async (body) => {
   const requests = holdRequests();
   open("/");
   await requests[0]!.reply(body);

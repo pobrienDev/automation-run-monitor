@@ -57,10 +57,12 @@ export interface RunPage {
 /** The job or run does not exist, or its address could not name one. */
 export class NotFoundError extends Error {}
 
-/** Every field of T must be present for a page to render, so check for one. */
+const unreachable = () => new Error("The monitor could not be reached.");
+
+/** A page cannot render without its main field, so isUsable checks that one. */
 async function get<T>(
   path: string,
-  field: keyof T & string,
+  isUsable: (body: Partial<T>) => boolean,
   signal: AbortSignal,
 ): Promise<T> {
   let response: Response;
@@ -68,23 +70,28 @@ async function get<T>(
     response = await fetch(`/api/v1${path}`, { signal });
   } catch (error) {
     if (signal.aborted) throw error;
-    throw new Error("The monitor could not be reached.");
+    throw unreachable();
   }
   if (response.status === 404 || response.status === 422) throw new NotFoundError();
+  // The API never sends these. A proxy, such as the development server, sends
+  // them when nothing answers behind it.
+  if (response.status === 502 || response.status === 504) throw unreachable();
   if (!response.ok) {
     throw new Error(`The monitor returned an error (HTTP ${response.status}).`);
   }
-  const body: unknown = await response.json().catch(() => null);
-  if (typeof body !== "object" || body === null || !(field in body)) {
+  const body = (await response.json().catch(() => null)) as T | null;
+  if (body === null || !isUsable(body)) {
     throw new Error("The monitor sent a response that could not be read.");
   }
-  return body as T;
+  return body;
 }
+
+const hasItems = ({ items }: { items?: unknown }) => Array.isArray(items);
 
 const jobPath = (jobKey: string) => `/jobs/${encodeURIComponent(jobKey)}`;
 
 export const getJobs = (signal: AbortSignal) =>
-  get<JobList>("/jobs", "items", signal).catch((error: unknown) => {
+  get<JobList>("/jobs", hasItems, signal).catch((error: unknown) => {
     // The list always exists, so something else is answering in its place.
     if (error instanceof NotFoundError) {
       throw new Error("The monitor returned an error (HTTP 404).");
@@ -93,7 +100,7 @@ export const getJobs = (signal: AbortSignal) =>
   });
 
 export const getJob = (jobKey: string, signal: AbortSignal) =>
-  get<JobRead>(jobPath(jobKey), "job", signal);
+  get<JobRead>(jobPath(jobKey), ({ job }) => typeof job === "object" && job !== null, signal);
 
 export const getRuns = (
   jobKey: string,
@@ -103,9 +110,13 @@ export const getRuns = (
 ) =>
   get<RunPage>(
     `${jobPath(jobKey)}/runs?limit=${limit}&offset=${offset}`,
-    "items",
+    hasItems,
     signal,
   );
 
 export const getRun = (runId: string, signal: AbortSignal) =>
-  get<RunDetail>(`/runs/${encodeURIComponent(runId)}`, "run_id", signal);
+  get<RunDetail>(
+    `/runs/${encodeURIComponent(runId)}`,
+    ({ run_id }) => typeof run_id === "string",
+    signal,
+  );

@@ -209,11 +209,13 @@ def run_job(
     try:
         with open_client() as client:
             # Fixed before work starts, so a slow job still reports its own slot.
-            slot = (
-                current_slot(client, job_key)
-                if scheduled_for == "current"
-                else scheduled_for
-            )
+            if scheduled_for == "current":
+                slot = current_slot(client, job_key)
+            elif now_us() < scheduled_for:
+                # The API would refuse a run that started before its slot.
+                raise ReporterError("that slot has not begun, by this machine's clock")
+            else:
+                slot = scheduled_for
             report = _execute(job_key, slot, label, work)
             outcome = (
                 f"run {report['run_id']} for slot {report['scheduled_for']}: "
@@ -247,7 +249,10 @@ def _execute(
         error_message = _fit(str(error), MAX_ERROR, "No reason given")
         summary = f"{label} failed: {error_message}"
         log.write(summary)
-    except (Exception, SystemExit) as error:
+    except KeyboardInterrupt:
+        raise
+    except BaseException as error:
+        # Not only Exception: sys.exit and a cancelled async job end up here too.
         # The traceback can hold row values and paths, so it stays local.
         _say(traceback.format_exc(), sys.stderr)
         error_message = f"Unexpected {type(error).__name__}"
