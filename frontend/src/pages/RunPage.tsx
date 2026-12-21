@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
 import { getRun, type RunDetail } from "../api";
@@ -68,8 +68,9 @@ function RunDetails({ run }: { run: RunDetail }) {
 function Logs({ excerpt }: { excerpt: string | null }) {
   const section = useRef<HTMLElement>(null);
   const { hash, key } = useLocation();
-  // The browser looks for #logs before the run has loaded, so go there now.
-  useEffect(() => {
+  // The browser looks for #logs before the run has loaded, so go there now,
+  // in the same step that shows the run.
+  useLayoutEffect(() => {
     if (hash !== "#logs") return;
     section.current?.scrollIntoView();
     section.current?.focus({ preventScroll: true });
