@@ -40,7 +40,7 @@ The rules that matter most have direct tests:
   deadline, and a missed run stays visible through the next grace period.
 - [Safe retries](../backend/tests/test_replay.py): an identical report sent twice, even at the same
   moment, is stored once.
-- [Every outcome is reported](../backend/tests/test_reporter.py): dropped connections, crashes inside
+- [Every outcome is reported](../backend/tests/test_reporter.py): dropped connections, errors inside
   the job, and lost local output.
 
 ## Tradeoff
