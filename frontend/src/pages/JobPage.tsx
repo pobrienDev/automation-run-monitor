@@ -12,8 +12,10 @@ import {
 import {
   Cell,
   Field,
+  LateLabel,
   Loaded,
   RefreshBar,
+  RetryButton,
   RunResult,
   StateBadge,
   Table,
@@ -70,7 +72,7 @@ export function JobPage() {
                 onRefresh={refresh}
               />
             </div>
-            <JobDetails job={data.job} />
+            <JobDetails job={data.job} asOf={data.as_of} />
           </>
         )}
       </Loaded>
@@ -93,15 +95,16 @@ function parseOffset(value: string | null): number {
   return Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
 }
 
-function JobDetails({ job }: { job: JobSummary }) {
+function JobDetails({ job, asOf }: { job: JobSummary; asOf: string }) {
   return (
     <>
       <p>{job.description}</p>
       <div className="panel">
         <StateBadge state={job.state} />
-        <StateReason job={job} />
+        <StateReason job={job} asOf={asOf} />
       </div>
       <dl>
+        <Field label="Job key">{job.job_key}</Field>
         <Field label="Evaluated slot">
           <Time at={job.evaluated_slot} />
         </Field>
@@ -121,8 +124,10 @@ function JobDetails({ job }: { job: JobSummary }) {
   );
 }
 
-function StateReason({ job }: { job: JobSummary }) {
-  if (job.evaluated_run_id) return <EvaluatedRun runId={job.evaluated_run_id} />;
+function StateReason({ job, asOf }: { job: JobSummary; asOf: string }) {
+  if (job.evaluated_run_id) {
+    return <EvaluatedRun runId={job.evaluated_run_id} asOf={asOf} />;
+  }
   return (
     <p>
       {job.state === "overdue" ? "No report received by " : "Waiting for a report by "}
@@ -131,16 +136,33 @@ function StateReason({ job }: { job: JobSummary }) {
   );
 }
 
-function EvaluatedRun({ runId }: { runId: string }) {
-  // Runs never change, so there is no need to refresh this.
-  const { data } = useResource(
+function EvaluatedRun({ runId, asOf }: { runId: string; asOf: string }) {
+  const run = useResource(
     useCallback((signal: AbortSignal) => getRun(runId, signal), [runId]),
   );
+  // Runs never change, so this one is only requested again if it failed to
+  // load, each time the job itself is refreshed.
+  const { refresh } = run;
+  const failed = useRef(false);
+  failed.current = run.error !== undefined;
+  useEffect(() => {
+    if (failed.current) refresh();
+  }, [asOf, refresh]);
+
   return (
-    <p>
-      {data && `${data.summary} `}
-      <Link to={`/runs/${runId}`}>View this run</Link>
-    </p>
+    <>
+      {run.data?.reported_late && <LateLabel />}
+      <p>
+        {run.data && <span>{run.data.summary}</span>}{" "}
+        <Link to={`/runs/${runId}`}>View this run</Link>
+      </p>
+      {run.error && (
+        <>
+          <p role="alert">Could not load its summary.</p>
+          <RetryButton resource={run} />
+        </>
+      )}
+    </>
   );
 }
 

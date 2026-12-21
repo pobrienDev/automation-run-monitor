@@ -60,6 +60,7 @@ test("shows the schedule and the result of the evaluated run", async () => {
     term.nextElementSibling?.textContent,
   ]);
   expect(facts).toEqual([
+    ["Job key", "synthetic-import"],
     ["Evaluated slot", "2026-01-15 10:00:00 UTC"],
     ["Deadline", "2026-01-15 10:05:00 UTC"],
     ["Last success", "2026-01-15 09:00:04 UTC"],
@@ -225,4 +226,55 @@ test("an unknown job is not found", async () => {
   open("/jobs/unknown");
   expect(await screen.findByRole("heading", { name: "Not found" })).toBeVisible();
   expect(screen.getAllByRole("heading")).toHaveLength(1);
+});
+
+const RUN = "/api/v1/runs/run-1";
+
+test("a failed summary says so, and is retried by its button and by Refresh", async () => {
+  const requests = holdRequests();
+  open("/jobs/synthetic-import");
+  const failedJob = (as_of: string) => ({
+    as_of,
+    job: job({ state: "failed", evaluated_run_id: "run-1" }),
+  });
+  await latest(requests, JOB).reply(failedJob(AS_OF));
+  await latest(requests, runsPath()).reply(page([]));
+  await latest(requests, RUN).reply({}, 503);
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not load its summary.");
+  expect(screen.getByRole("link", { name: "View this run" })).toBeVisible();
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await latest(requests, RUN).fail();
+  expect(requests.filter(({ path }) => path === RUN)).toHaveLength(2);
+
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await latest(requests, JOB).reply(failedJob("2026-01-15T10:07:00Z"));
+  expect(requests.filter(({ path }) => path === RUN)).toHaveLength(3);
+  await latest(requests, RUN).reply(detail({ summary: "Import failed", reported_late: true }));
+  expect(screen.getByText("Import failed")).toBeVisible();
+  expect(screen.getByText("Late report")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // A run never changes, so once loaded it is not requested again.
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await latest(requests, JOB).reply(failedJob("2026-01-15T10:08:00Z"));
+  expect(requests.filter(({ path }) => path === RUN)).toHaveLength(3);
+});
+
+test("a refresh moves the time and the summary on to the new run", async () => {
+  const requests = holdRequests();
+  open("/jobs/synthetic-import");
+  await latest(requests, JOB).reply(jobRead({ evaluated_run_id: "run-1" }));
+  await latest(requests, RUN).reply(detail({ summary: "Old run" }));
+  expect(screen.getByText(/Updated/)).toHaveTextContent("2026-01-15 10:06:00 UTC");
+
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await latest(requests, JOB).reply({
+    as_of: "2026-01-15T11:01:00Z",
+    job: job({ evaluated_run_id: "run-2" }),
+  });
+  expect(screen.queryByText("Old run")).toBeNull();
+  await latest(requests, "/api/v1/runs/run-2").reply(detail({ summary: "New run" }));
+  expect(screen.getByText("New run")).toBeVisible();
+  expect(screen.getByText(/Updated/)).toHaveTextContent("2026-01-15 11:01:00 UTC");
 });

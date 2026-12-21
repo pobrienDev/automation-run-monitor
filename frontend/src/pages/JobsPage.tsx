@@ -101,6 +101,7 @@ function JobsTable({ jobs, empty }: { jobs: JobSummary[]; empty: string }) {
         <tr key={job.job_key} role="row">
           <Cell label="Job">
             <Link to={`/jobs/${encodeURIComponent(job.job_key)}`}>{job.name}</Link>
+            <div className="key">{job.job_key}</div>
           </Cell>
           <Cell label="Status">
             <StateBadge state={job.state} />

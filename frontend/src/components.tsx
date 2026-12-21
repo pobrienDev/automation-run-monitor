@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { NotFoundError, type RunSummary, type State } from "./api";
@@ -48,9 +48,13 @@ export function RunResult({ run }: { run: RunSummary }) {
       <Badge state={succeeded ? "healthy" : "failed"}>
         {succeeded ? "Success" : "Failure"}
       </Badge>
-      {run.reported_late && <span className="late">Late report</span>}
+      {run.reported_late && <LateLabel />}
     </span>
   );
+}
+
+export function LateLabel() {
+  return <span className="late">Late report</span>;
 }
 
 export function Time({ at }: { at: string }) {
@@ -119,6 +123,25 @@ export function RefreshBar(props: {
   );
 }
 
+export function RetryButton({ resource }: { resource: Resource<unknown> }) {
+  const { loading, refresh } = resource;
+  const button = useRef<HTMLButtonElement>(null);
+  // Success removes this button. Keep a keyboard user's place on the page.
+  useLayoutEffect(() => {
+    const element = button.current;
+    return () => {
+      if (document.activeElement === element) {
+        document.querySelector("main")?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+  return (
+    <button ref={button} type="button" onClick={refresh} aria-busy={loading}>
+      {loading ? "Retrying…" : "Retry"}
+    </button>
+  );
+}
+
 /**
  * Shows a resource in whichever condition it is in. Data stays on screen while
  * it refreshes and when a refresh fails.
@@ -129,7 +152,7 @@ export function Loaded<T>(props: {
   name: string;
   children: (data: T) => ReactNode;
 }) {
-  const { data, error, refresh } = props.resource;
+  const { data, error } = props.resource;
   if (error instanceof NotFoundError) return <NotFound />;
   if (error === undefined && data === undefined) {
     return (
@@ -149,9 +172,7 @@ export function Loaded<T>(props: {
             {error.message}
             {data !== undefined && " Showing the last data received."}
           </p>
-          <button type="button" onClick={refresh}>
-            Retry
-          </button>
+          <RetryButton resource={props.resource} />
         </div>
       )}
       {data !== undefined && props.children(data)}

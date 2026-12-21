@@ -8,6 +8,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // Away from UTC, so that a time shown in local time fails the tests.
+    env: { TZ: "America/New_York" },
     setupFiles: "src/test/setup.ts",
   },
 });

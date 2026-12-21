@@ -69,7 +69,7 @@ Check it at <http://127.0.0.1:8000/api/v1/health>. The API does not migrate on s
 
 ## Dashboard setup
 
-Requires Node.js 24. With the API running, in a second terminal from the repository root:
+Requires Node.js 24.15 or later in the 24 line. With the API running, in a second terminal from the repository root:
 
 ```bash
 cd frontend
@@ -281,6 +281,8 @@ npm run build
 - **The reporter ignores proxy settings.** The API is local, and a proxy would see the write token.
 - **The dashboard never shows an outdated answer.** Changing pages or refreshing abandons the request
   before it, and a response for one page of history cannot appear on another.
+- **A dashboard page change acts like a page load.** It starts at the top with keyboard focus on the new
+  content, although the browser never reloads.
 - **Color is never the only signal.** Every state has its name and its own icon.
 - **Constraints live in the migration.** The database enforces identity, ranges, and enum values
   even if a writer bypasses the API.

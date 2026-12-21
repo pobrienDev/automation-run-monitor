@@ -42,7 +42,7 @@ test("shows times in UTC and keeps the exact value", async () => {
   await screen.findByRole("table");
   const cells = within(rows()[0]!).getAllByRole("cell");
   expect(cells.map((cell) => cell.textContent)).toEqual([
-    "Reconcile",
+    "Reconcileo",
     "Overdue",
     "2026-01-15 10:00:00 UTC",
     "2026-01-15 10:05:00 UTC",
@@ -53,6 +53,30 @@ test("shows times in UTC and keeps the exact value", async () => {
     "2026-01-15T09:00:04.5Z",
   );
   expect(within(rows()[1]!).getAllByRole("cell")[4]).toHaveTextContent("Never");
+});
+
+test("every state has its own icon, in the list and on its filter", async () => {
+  serve({ [JOBS]: ALL });
+  open("/");
+  await screen.findByRole("table");
+  const icons = (elements: HTMLElement[]) =>
+    elements.map((element) => element.querySelector("svg")?.getAttribute("class"));
+  const states = ["overdue", "failed", "pending", "healthy"].map((state) => `icon ${state}`);
+  expect(icons(rows())).toEqual([...states, "icon healthy"]);
+  expect(icons(within(screen.getByRole("group")).getAllByRole("button"))).toEqual([
+    undefined,
+    ...states,
+  ]);
+});
+
+test("jobs with the same name can be told apart", async () => {
+  serve({ [JOBS]: ALL });
+  open("/?state=healthy");
+  await screen.findByRole("table");
+  expect(rows().map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual([
+    "Same namea",
+    "Same namez",
+  ]);
 });
 
 test("counts and filters by state, and keeps the filter in the address", async () => {
@@ -114,8 +138,12 @@ test("shows loading, then an error that can be retried", async () => {
   );
   expect(screen.queryByRole("status")).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  const retry = screen.getByRole("button", { name: "Retry" });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(retry).toHaveTextContent("Retrying…");
   await requests[1]!.reply(ALL);
+  expect(screen.getByRole("main")).toHaveFocus();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(rows()).toHaveLength(5);
 });
@@ -126,7 +154,10 @@ test("keeps data on screen while refreshing and when a refresh fails", async () 
   await requests[0]!.reply(list(job({ state: "overdue" })));
   expect(screen.getByText(/Updated/)).toHaveTextContent("2026-01-15 10:06:00 UTC");
 
+  const button = screen.getByRole("button", { name: "Refresh" });
+  expect(button).toHaveAttribute("aria-busy", "false");
   refresh();
+  expect(button).toHaveAttribute("aria-busy", "true");
   expect(rows()).toHaveLength(1);
   expect(screen.queryByRole("status")).toBeNull();
   await requests[1]!.reply({}, 503);
@@ -206,4 +237,33 @@ test("stops refreshing after leaving the page", async () => {
   page.unmount();
   act(() => vi.advanceTimersByTime(REFRESH_MS * 2));
   expect(requests).toHaveLength(1);
+});
+
+test.each([[{}], [[]], [null], ["text"]])("an answer of the wrong shape (%j) is an error", async (body) => {
+  const requests = holdRequests();
+  open("/");
+  await requests[0]!.reply(body);
+  expect(screen.getByRole("alert")).toHaveTextContent("could not be read");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await requests[1]!.reply(ALL);
+  expect(rows()).toHaveLength(5);
+});
+
+test("a missing job list is a failure to retry, not a missing page", async () => {
+  serve({});
+  open("/");
+  expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 404");
+  expect(screen.queryByText("Not found")).toBeNull();
+});
+
+test("a new page starts at the top with focus on its content", async () => {
+  serve({ [JOBS]: ALL });
+  open("/");
+  await screen.findByRole("table");
+  expect(document.body).toHaveFocus();
+  fireEvent.click(tile(/Healthy/));
+  expect(window.scrollTo).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole("link", { name: "Same name" })[0]!);
+  expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+  expect(screen.getByRole("main")).toHaveFocus();
 });

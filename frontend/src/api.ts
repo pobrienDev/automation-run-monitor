@@ -57,7 +57,12 @@ export interface RunPage {
 /** The job or run does not exist, or its address could not name one. */
 export class NotFoundError extends Error {}
 
-async function get<T>(path: string, signal: AbortSignal): Promise<T> {
+/** Every field of T must be present for a page to render, so check for one. */
+async function get<T>(
+  path: string,
+  field: keyof T & string,
+  signal: AbortSignal,
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, { signal });
@@ -69,27 +74,38 @@ async function get<T>(path: string, signal: AbortSignal): Promise<T> {
   if (!response.ok) {
     throw new Error(`The monitor returned an error (HTTP ${response.status}).`);
   }
-  try {
-    return (await response.json()) as T;
-  } catch (error) {
-    if (signal.aborted) throw error;
+  const body: unknown = await response.json().catch(() => null);
+  if (typeof body !== "object" || body === null || !(field in body)) {
     throw new Error("The monitor sent a response that could not be read.");
   }
+  return body as T;
 }
 
 const jobPath = (jobKey: string) => `/jobs/${encodeURIComponent(jobKey)}`;
 
-export const getJobs = (signal: AbortSignal) => get<JobList>("/jobs", signal);
+export const getJobs = (signal: AbortSignal) =>
+  get<JobList>("/jobs", "items", signal).catch((error: unknown) => {
+    // The list always exists, so something else is answering in its place.
+    if (error instanceof NotFoundError) {
+      throw new Error("The monitor returned an error (HTTP 404).");
+    }
+    throw error;
+  });
 
 export const getJob = (jobKey: string, signal: AbortSignal) =>
-  get<JobRead>(jobPath(jobKey), signal);
+  get<JobRead>(jobPath(jobKey), "job", signal);
 
 export const getRuns = (
   jobKey: string,
   limit: number,
   offset: number,
   signal: AbortSignal,
-) => get<RunPage>(`${jobPath(jobKey)}/runs?limit=${limit}&offset=${offset}`, signal);
+) =>
+  get<RunPage>(
+    `${jobPath(jobKey)}/runs?limit=${limit}&offset=${offset}`,
+    "items",
+    signal,
+  );
 
 export const getRun = (runId: string, signal: AbortSignal) =>
-  get<RunDetail>(`/runs/${encodeURIComponent(runId)}`, signal);
+  get<RunDetail>(`/runs/${encodeURIComponent(runId)}`, "run_id", signal);

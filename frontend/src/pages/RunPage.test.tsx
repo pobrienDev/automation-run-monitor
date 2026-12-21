@@ -1,7 +1,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 
-import { detail, holdRequests, open, serve } from "../test/helpers";
+import { AS_OF, detail, holdRequests, job, open, run, serve } from "../test/helpers";
 import { REFRESH_MS } from "../useResource";
 
 const RUN = "/api/v1/runs/run-1";
@@ -83,6 +83,24 @@ test("without #logs the page stays at the top", async () => {
   await screen.findByText("Success");
   expect(document.body).toHaveFocus();
   expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+});
+
+test("following a link to the logs does not jump to the top", async () => {
+  serve({
+    "/api/v1/jobs/synthetic-import": { as_of: AS_OF, job: job() },
+    "/api/v1/jobs/synthetic-import/runs?limit=20&offset=0": {
+      items: [run()],
+      limit: 20,
+      offset: 0,
+      total: 1,
+    },
+    [RUN]: detail(),
+  });
+  open("/jobs/synthetic-import");
+  fireEvent.click(await screen.findByRole("link", { name: /View logs/ }));
+  await screen.findByText("Report received");
+  expect(screen.getByRole("region", { name: "Log excerpt" })).toHaveFocus();
+  expect(window.scrollTo).not.toHaveBeenCalled();
 });
 
 test("a loaded run is not requested again, and a failed load can be retried", async () => {

@@ -11,7 +11,7 @@
   --pending: #5b6875;
   --healthy: #14803a;
   --error-surface: #fdf0ef;
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 100%/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--ink);
   background: var(--page);
 }
@@ -56,6 +56,12 @@ main {
   max-width: 72rem;
   margin: 0 auto;
   padding: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+/* Focused only to give keyboard and screen reader users a starting point. */
+main:focus {
+  outline: none;
 }
 
 a {
@@ -92,6 +98,11 @@ button {
   border: 1px solid var(--line);
   border-radius: 6px;
   cursor: pointer;
+}
+
+button[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.65;
 }
 
 button:hover {
@@ -207,10 +218,19 @@ td {
   text-align: left;
   vertical-align: top;
   border-bottom: 1px solid var(--line);
-  overflow-wrap: anywhere;
+}
+
+td:first-child > div {
+  min-width: 10rem;
+}
+
+.key {
+  color: var(--muted);
+  font-size: 0.85rem;
 }
 
 th {
+  white-space: nowrap;
   color: var(--muted);
   font-size: 0.85rem;
 }
@@ -222,6 +242,10 @@ tr:last-child td {
 time,
 .logs {
   white-space: nowrap;
+}
+
+h1 time {
+  white-space: normal;
 }
 
 .panel,
@@ -257,7 +281,6 @@ dt {
 
 dd {
   margin: 0;
-  overflow-wrap: anywhere;
 }
 
 .message,
@@ -268,7 +291,6 @@ pre {
   border: 1px solid var(--line);
   border-radius: 6px;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 pre {
@@ -279,30 +301,8 @@ pre {
   margin-top: 0.75rem;
 }
 
-@media (max-width: 48rem) {
-  main {
-    padding: 1rem;
-  }
-
-  .filters {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
-  .tile {
-    flex-direction: row;
-    justify-content: space-between;
-    align-items: center;
-    padding: 0.4rem 0.8rem;
-  }
-
-  .tile:first-child {
-    grid-column: 1 / -1;
-  }
-
-  .count {
-    font-size: 1.25rem;
-  }
-
+/* Below this, three full timestamps leave no room for the job's name. */
+@media (max-width: 64rem) {
   table,
   tbody,
   tr,
@@ -339,9 +339,45 @@ pre {
     border: 0;
   }
 
+  td:first-child > div {
+    min-width: 0;
+  }
+
   td::before {
     content: attr(data-label);
     color: var(--muted);
     font-size: 0.85rem;
+  }
+}
+
+@media (max-width: 48rem) {
+  main {
+    padding: 1rem;
+  }
+
+  .filters {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .tile {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.4rem 0.8rem;
+  }
+
+  .tile:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .count {
+    font-size: 1.25rem;
+  }
+}
+
+@media (max-width: 22rem) {
+  td {
+    grid-template-columns: 1fr;
+    gap: 0;
   }
 }
