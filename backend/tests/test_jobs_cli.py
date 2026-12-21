@@ -94,6 +94,22 @@ def test_missing_database_is_not_created(tmp_path, monkeypatch, capsys):
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["DELETE FROM alembic_version", "INSERT INTO alembic_version VALUES ('other')"],
+)
+def test_incomplete_or_unrecognized_migration(db_path, capsys, change):
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(change)
+        connection.commit()
+    finally:
+        connection.close()
+    assert run_register() == 2
+    assert "incomplete or unrecognized migration" in capsys.readouterr().err
+    assert stored_jobs(db_path) == []
+
+
 def test_unmigrated_database(tmp_path, monkeypatch, capsys):
     path = tmp_path / "empty.db"
     path.touch()

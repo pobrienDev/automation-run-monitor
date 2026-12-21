@@ -9,9 +9,11 @@ MICROS_PER_SECOND = 1_000_000
 MAX_US = (datetime.max.replace(tzinfo=UTC) - EPOCH) // MICROSECOND
 
 # datetime.fromisoformat alone would accept any separator and silently drop
-# digits beyond microseconds.
+# digits beyond microseconds. It also accepts offset minutes above 59.
 _ISO_8601 = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})", re.ASCII
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?"
+    r"(Z|[+-]([01]\d|2[0-3]):[0-5]\d)",
+    re.ASCII,
 )
 
 

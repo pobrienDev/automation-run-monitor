@@ -15,7 +15,14 @@ if context.is_offline_mode():
 
 engine = create_db_engine(database_path())
 with engine.connect() as connection:
-    context.configure(connection=connection, target_metadata=Base.metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=Base.metadata,
+        transactional_ddl=True,
+    )
     with context.begin_transaction():
+        # sqlite3 opens no transaction for DDL, so an interrupted upgrade would
+        # otherwise leave some tables behind and could not be rerun.
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
         context.run_migrations()
 engine.dispose()

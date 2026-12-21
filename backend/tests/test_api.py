@@ -41,6 +41,21 @@ def test_app_requires_a_write_token(monkeypatch, value):
         create_app()
 
 
+@pytest.mark.parametrize("token", ["t\xf6ken", "to\x00ken", "to\tken"])
+def test_app_rejects_a_token_that_cannot_be_sent(token):
+    with pytest.raises(RuntimeError, match="printable ASCII"):
+        create_app(write_token=token)
+
+
+@pytest.mark.parametrize("token", ["tok ", " tok", "tok\r", "tok\n"])
+def test_whitespace_around_the_token_is_ignored(db_path, clock, report, token):
+    app = create_app(db_path=db_path, write_token=token, clock=clock)
+    response = TestClient(app).post(
+        RUNS, json=report, headers={"Authorization": "Bearer tok"}
+    )
+    assert response.status_code == 201
+
+
 def test_accepted_report_can_be_read_back(client, report):
     created = client.post(RUNS, json=report)
     assert created.status_code == 201
@@ -102,6 +117,16 @@ def test_write_requires_the_token(client, db_path, report, authorization):
     assert response.status_code == 401
     assert response.headers["WWW-Authenticate"] == "Bearer"
     assert run_count(db_path) == 0
+
+
+@pytest.mark.parametrize("body", [b"{bad", b"\xff", b""])
+def test_token_is_checked_before_the_body_is_parsed(client, body):
+    del client.headers["Authorization"]
+    response = client.post(
+        RUNS, content=body, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
 
 
 def test_unregistered_job(client, report):

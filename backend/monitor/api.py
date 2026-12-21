@@ -8,9 +8,10 @@ from collections.abc import Callable, Iterator
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
@@ -41,12 +42,15 @@ def create_app(
     clock: Callable[[], int] = now_us,
 ) -> FastAPI:
     """Build the app. Settings default to the environment; tests pass their own."""
-    token = write_token or os.environ.get("MONITOR_WRITE_TOKEN", "")
-    if not token.strip():
+    # HTTP drops whitespace around header values, so it can never match here.
+    token = (write_token or os.environ.get("MONITOR_WRITE_TOKEN", "")).strip()
+    if not token:
         raise RuntimeError(
             "MONITOR_WRITE_TOKEN is not set. Generate one with: "
             'python -c "import secrets; print(secrets.token_urlsafe(32))"'
         )
+    if not (token.isascii() and token.isprintable()):
+        raise RuntimeError("MONITOR_WRITE_TOKEN must contain only printable ASCII")
     expected_token = token.encode()
     _configure_logging()
 
@@ -59,9 +63,7 @@ def create_app(
         with new_session() as session:
             yield session
 
-    def require_write_token(
-        credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    ) -> None:
+    def require_write_token(credentials: HTTPAuthorizationCredentials | None) -> None:
         if credentials is None or not secrets.compare_digest(
             credentials.credentials.encode(), expected_token
         ):
@@ -71,7 +73,21 @@ def create_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
+    class WriteRoute(APIRoute):
+        """Checks the token before FastAPI reads and parses the body."""
+
+        def get_route_handler(self) -> Callable:
+            handle = super().get_route_handler()
+
+            async def authenticate_then_handle(request: Request) -> Response:
+                require_write_token(await bearer(request))
+                return await handle(request)
+
+            return authenticate_then_handle
+
     SessionDep = Annotated[Session, Depends(get_session)]
+    # The bearer dependency documents the scheme in OpenAPI.
+    writes = APIRouter(route_class=WriteRoute, dependencies=[Depends(bearer)])
 
     @app.middleware("http")
     async def log_request(request: Request, call_next) -> Response:
@@ -118,9 +134,7 @@ def create_app(
             raise HTTPException(503, "Database is unavailable") from None
         return Health()
 
-    @app.post(
-        "/api/v1/runs", status_code=201, dependencies=[Depends(require_write_token)]
-    )
+    @writes.post("/api/v1/runs", status_code=201)
     def create_run(
         report: RunReport, request: Request, response: Response, session: SessionDep
     ) -> RunDetail:
@@ -168,4 +182,5 @@ def create_app(
             raise HTTPException(404, "Run not found")
         return RunDetail.from_row(row.Run, row.grace_seconds)
 
+    app.include_router(writes)
     return app

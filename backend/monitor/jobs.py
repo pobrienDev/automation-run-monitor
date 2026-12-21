@@ -4,8 +4,9 @@ import argparse
 import os
 import sys
 
+from alembic.runtime.migration import MigrationContext
 from pydantic import ValidationError
-from sqlalchemy import inspect
+from sqlalchemy import Engine, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -19,6 +20,23 @@ class RegistrationError(Exception):
     """A problem the person running the command can fix."""
 
 
+def _require_migration(engine: Engine, db_path: str) -> None:
+    with engine.connect() as connection:
+        has_jobs = inspect(connection).has_table(Job.__tablename__)
+        revisions = MigrationContext.configure(connection).get_current_heads()
+    if not has_jobs:
+        raise RegistrationError(
+            f"{db_path} has not been migrated; run: alembic upgrade head"
+        )
+    # Alembic records one revision, and only once an upgrade has finished.
+    # Upgrading again cannot repair a database without it.
+    if len(revisions) != 1:
+        raise RegistrationError(
+            f"{db_path} has an incomplete or unrecognized migration; restore it or "
+            "set MONITOR_DB_PATH to a new file, then run: alembic upgrade head"
+        )
+
+
 def register(definition: JobDefinition, db_path: str) -> None:
     # Connecting would create a missing file, so check for it first.
     if not os.path.exists(db_path):
@@ -27,10 +45,7 @@ def register(definition: JobDefinition, db_path: str) -> None:
         )
     engine = create_db_engine(db_path)
     try:
-        if not inspect(engine).has_table(Job.__tablename__):
-            raise RegistrationError(
-                f"{db_path} has not been migrated; run: alembic upgrade head"
-            )
+        _require_migration(engine, db_path)
         with Session(engine) as session:
             session.add(definition.to_row())
             try:

@@ -1,5 +1,7 @@
+import sqlite3
+
 import pytest
-from alembic import command
+from alembic import command, op
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -36,6 +38,30 @@ def test_models_match_the_migration(db_path, alembic_config):
 def test_downgrade_reverses_the_upgrade(db_path, alembic_config):
     command.downgrade(alembic_config, "base")
     command.upgrade(alembic_config, "head")
+
+
+def test_interrupted_upgrade_can_be_rerun(tmp_path, monkeypatch, alembic_config):
+    path = str(tmp_path / "monitor.db")
+    monkeypatch.setenv("MONITOR_DB_PATH", path)
+    create_table = op.create_table
+
+    def interrupt_before_runs(name, *args, **kwargs):
+        if name == "runs":
+            raise KeyboardInterrupt
+        return create_table(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(op, "create_table", interrupt_before_runs)
+        with pytest.raises(KeyboardInterrupt):
+            command.upgrade(alembic_config, "head")
+
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("SELECT name FROM sqlite_master").fetchall() == []
+    finally:
+        connection.close()
+    command.upgrade(alembic_config, "head")
+    command.check(alembic_config)
 
 
 def test_connection_settings(connection):
