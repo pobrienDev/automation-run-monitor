@@ -2,16 +2,42 @@
 
 A dashboard that shows when scheduled Python jobs succeed, fail, or miss their reporting deadline.
 
-Built with Python, FastAPI, SQLite, and React with TypeScript. All demo data is synthetic.
+![The dashboard with one overdue, one failed, one pending, and one healthy job](docs/images/dashboard.png)
 
-## Status
+A job that fails can say so. A job that never starts, crashes, or loses its connection says nothing.
+This monitor knows when each job should have reported, so silence shows up as **Overdue**.
 
-Everything runs locally: the API, job registration, a reporter with a sample CSV import, demo data, and
-the dashboard.
+Built with Python, FastAPI, SQLite, and React with TypeScript. It runs locally, and all demo data is
+synthetic. The [case study](docs/case-study.md) covers the problem and the main tradeoff.
+
+## How it works
+
+```mermaid
+flowchart LR
+  scheduler["Scheduler, such as cron"] -->|starts| job["Python job + reporter"]
+  job -->|"one report per run"| api["FastAPI"]
+  api <--> db[("SQLite")]
+  dashboard["React dashboard"] -->|"reads every 30 seconds"| api
+```
+
+| Part | Responsibility |
+| --- | --- |
+| Scheduler | Starts jobs. The monitor never does. |
+| Reporter | Runs the job once, works out which slot it is for, and delivers one report, retrying safely. |
+| API | Checks and stores reports, and works out each job's state from the clock whenever it is asked. |
+| SQLite | Holds job definitions and reports. Alembic migrations create the tables and their constraints. |
+| Dashboard | Shows states, history, and logs. It only reads. |
 
 ## Backend setup
 
-Requires Python 3.12. Run every backend command from `backend/`.
+Requires Python 3.12. Start with a checkout:
+
+```bash
+git clone https://github.com/pobrienDev/automation-run-monitor.git
+cd automation-run-monitor
+```
+
+Run every other backend command from `backend/`.
 
 Bash:
 
@@ -69,7 +95,8 @@ Check it at <http://127.0.0.1:8000/api/v1/health>. The API does not migrate on s
 
 ## Dashboard setup
 
-Requires Node.js 24.15 or later in the 24 line. With the API running, in a second terminal from the repository root:
+Requires Node.js 24.15 or later in the 24 line. With the API running, in a second terminal from the
+repository root:
 
 ```bash
 cd frontend
@@ -279,8 +306,8 @@ npm run build
 - **Reports leave out sensitive detail.** Messages name a CSV line, never its contents or the file's
   path. The traceback of an unexpected error is printed locally and not sent.
 - **The reporter ignores proxy settings.** The API is local, and a proxy would see the write token.
-- **The dashboard never shows an outdated answer.** Changing pages or refreshing abandons the request
-  before it, and a response for one page of history cannot appear on another.
+- **An old answer never replaces a newer one.** Changing pages or refreshing abandons the request before
+  it, and a response for one page of history cannot appear on another.
 - **A dashboard page change acts like a page load.** It starts at the top with keyboard focus on the new
   content, although the browser never reloads.
 - **Color is never the only signal.** Every state has its name and its own icon.
@@ -289,6 +316,22 @@ npm run build
 - **Direct dependencies are pinned.** `backend/pyproject.toml` and `frontend/package.json` record the
   exact versions tested.
 
+### Why these dependencies
+
+| Choice | Reason |
+| --- | --- |
+| SQLite | One local file, no server to install, and constraints that settle races between reports. |
+| FastAPI and Pydantic | One set of typed rules validates requests, job definitions, and seeded data. |
+| SQLAlchemy and Alembic | Tables change only through reviewed migrations, which run as one transaction. |
+| HTTPX | Clear timeouts and error types, which the retry rules depend on. |
+| React Router | Every job and run has an address that survives a reload. |
+| No data-fetching library | The refresh rules fit in one small hook, `frontend/src/useResource.ts`. |
+
 ## Limits
 
-This is a local demo. Reads are unauthenticated, so keep the API on a loopback address.
+- **Local only.** Reads are not authenticated, so keep the API and dashboard on loopback addresses.
+  Hosting them elsewhere would need viewer sign-in and encrypted connections.
+- **One report per slot.** Rerunning a failed job for the same slot is refused, so the failure stays.
+- **Fixed UTC intervals.** There are no cron expressions, calendars, or local time zones.
+- **Finished runs only.** A job in progress looks the same as one that has not started.
+- **No alerts.** Someone has to look at the dashboard.
