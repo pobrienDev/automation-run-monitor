@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "automation-run-monitor"
+version = "0.1.0"
+description = "Shows when scheduled Python jobs succeed, fail, or miss their reporting deadline"
+requires-python = ">=3.12"
+# Exact pins record the versions the test suite was run against.
+dependencies = [
+    "alembic==1.20.1",
+    "fastapi==0.168.3",
+    "pydantic==2.14.4",
+    "sqlalchemy==2.1.10",
+    "uvicorn==0.58.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx==0.29.0",
+    "pytest==9.2.0",
+]
+
+[tool.setuptools]
+packages = ["monitor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
