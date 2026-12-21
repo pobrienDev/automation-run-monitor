@@ -30,16 +30,14 @@ flowchart LR
 
 ## Backend setup
 
-Requires Python 3.12. Start with a checkout:
+Requires Python 3.12. The commands here are for Bash or zsh, on macOS or Linux. Start with a checkout:
 
 ```bash
 git clone https://github.com/pobrienDev/automation-run-monitor.git
 cd automation-run-monitor
 ```
 
-Run every other backend command from `backend/`.
-
-Bash:
+Run every other backend command from `backend/`:
 
 ```bash
 cd backend
@@ -57,29 +55,6 @@ create the database, add the demo data, and start the API:
 set -a
 source .env
 set +a
-alembic upgrade head
-python -m monitor.demo seed
-uvicorn monitor.api:create_app --factory --host 127.0.0.1 --port 8000
-```
-
-PowerShell:
-
-```powershell
-cd backend
-py -3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e '.[dev]'
-Copy-Item ..\.env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
-
-After pasting the token into `backend\.env`:
-
-```powershell
-Get-Content .env | Where-Object { $_ -match '^\w+=' } | ForEach-Object {
-  $name, $value = $_ -split '=', 2
-  Set-Item "Env:$name" $value
-}
 alembic upgrade head
 python -m monitor.demo seed
 uvicorn monitor.api:create_app --factory --host 127.0.0.1 --port 8000
