@@ -335,3 +335,7 @@ npm run build
 - **Fixed UTC intervals.** There are no cron expressions, calendars, or local time zones.
 - **Finished runs only.** A job in progress looks the same as one that has not started.
 - **No alerts.** Someone has to look at the dashboard.
+
+## License
+
+[MIT](LICENSE)
