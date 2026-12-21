@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 
 import type { JobSummary, RunSummary } from "../api";
@@ -218,7 +218,19 @@ test("a history failure leaves the job on screen", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Could not load the run history.",
   );
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Synthetic import");
+  // The job is a separate request, so it can arrive after the history fails.
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(
+    "Synthetic import",
+  );
+});
+
+test("a job of the wrong shape is an error, not a blank page", async () => {
+  serve({ [JOB]: { as_of: AS_OF, job: null }, [runsPath()]: { items: null } });
+  open("/jobs/synthetic-import");
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+  for (const alert of screen.getAllByRole("alert")) {
+    expect(alert).toHaveTextContent("could not be read");
+  }
 });
 
 test("an unknown job is not found", async () => {

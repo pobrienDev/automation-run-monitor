@@ -8,8 +8,8 @@ import { RunPage } from "./pages/RunPage";
 
 /**
  * A browser starts each page at the top with nothing focused. Without a page
- * load that is up to us, except on the first page, on Back and Forward, where
- * the browser restores the position, and for links into a page.
+ * load that is up to us, except on the first page. Back and Forward scroll by
+ * themselves, and a link into a page moves on to its target once that loads.
  */
 function useNewPage() {
   const main = useRef<HTMLElement>(null);
@@ -19,8 +19,7 @@ function useNewPage() {
   useLayoutEffect(() => {
     if (shown.current === pathname) return;
     shown.current = pathname;
-    if (hash) return;
-    if (type !== "POP") window.scrollTo(0, 0);
+    if (type !== "POP" && !hash) window.scrollTo(0, 0);
     main.current?.focus({ preventScroll: true });
   }, [pathname, hash, type]);
   return main;

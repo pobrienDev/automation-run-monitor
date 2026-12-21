@@ -155,8 +155,9 @@ begun. For a delayed run that belongs to an earlier slot, pass that slot's time 
 | 1 | The job failed and the monitor has the report. |
 | 2 | The job did not run, or it ran but the monitor did not confirm the report. The error says which. |
 
-A job does not run if its options or settings are invalid, or if `current` cannot be resolved because
-the API is unreachable or no slot has begun.
+A job does not run if an option or setting is invalid, if its slot has not begun, or if `current` cannot
+be resolved, for example because the API is unreachable or the job is not registered. Only the API knows
+each job's schedule, so a slot you pass yourself can still be refused after the job has run.
 
 If the connection drops or the API is busy, the reporter sends the same report up to three times. That
 is safe because the API stores an identical report only once.

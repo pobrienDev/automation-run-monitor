@@ -1,5 +1,6 @@
 """The reporter against a scripted monitor: no network and no real waiting."""
 
+import asyncio
 import json
 import os
 import subprocess
@@ -77,6 +78,14 @@ def crash(log: JobLog) -> JobResult:
     raise KeyError("secret row value")
 
 
+def cancel(log: JobLog) -> JobResult:
+    async def cancelled() -> None:
+        asyncio.current_task().cancel()
+        await asyncio.sleep(0)
+
+    asyncio.run(cancelled())
+
+
 def run(work=succeed, scheduled_for=SLOT) -> int:
     return run_job(job_key="a-job", scheduled_for=scheduled_for, label="Work", work=work)
 
@@ -129,9 +138,14 @@ def test_unexpected_failure_keeps_details_local(monitor, capsys):
 
 
 def test_finish_time_never_precedes_the_start(monitor, monkeypatch):
-    times = iter(["2026-01-15T10:02:00Z", "2026-01-15T10:01:00Z"])
-    monkeypatch.setattr(reporter, "now_us", lambda: parse_timestamp(next(times)))
-    assert run() == 0
+    clock = ["2026-01-15T10:02:00Z"]
+    monkeypatch.setattr(reporter, "now_us", lambda: parse_timestamp(clock[0]))
+
+    def set_clock_back(log: JobLog) -> JobResult:
+        clock[0] = "2026-01-15T10:01:00Z"
+        return JobResult("Done")
+
+    assert run(set_clock_back) == 0
     assert monitor.report["finished_at"] == "2026-01-15T10:02:00Z"
 
 
@@ -295,6 +309,8 @@ def test_failed_lookup_stops_before_the_work(monitor, capsys, reply, message):
         ("MONITOR_API_URL", "ftp://hidden.example"),
         ("MONITOR_API_URL", "http://"),
         ("MONITOR_API_URL", "http://hidden:notaport"),
+        ("MONITOR_API_URL", "http://hidden:0"),
+        ("MONITOR_API_URL", "http://hidden:65536"),
         ("MONITOR_API_URL", "http://hidden..example"),
         ("MONITOR_API_URL", f"http://{'hidden' * 11}.example"),
         # These would replace the token, or change every path.
@@ -353,6 +369,14 @@ def test_explicit_slot_is_normalized_and_skips_the_lookup(monitor, tmp_path):
     assert str(tmp_path) not in json.dumps(monitor.report)
 
 
+def test_a_slot_that_has_not_begun_stops_before_the_work(monitor, capsys):
+    now = reporter.now_us()
+    assert run(lambda log: pytest.fail("the job ran"), now + 1) == 2
+    assert "has not begun" in capsys.readouterr().err
+    assert monitor.requests == []
+    assert run(scheduled_for=now) == 0
+
+
 @pytest.fixture
 def accepts(db_path, registered_job):
     """Whether the real API would accept a report's contents."""
@@ -404,12 +428,22 @@ def test_any_success_summary_can_be_reported(monitor, accepts, summary):
         lambda log: JobResult("Done", {1}),
         lambda log: sys.exit(0),
         lambda log: sys.exit(1),
+        cancel,
     ],
 )
 def test_a_job_that_breaks_the_contract_is_reported_as_failed(monitor, accepts, work):
     assert run(work) == 1
     assert monitor.report["summary"] == "Work failed unexpectedly"
     assert accepts(monitor.report)
+
+
+def test_interrupting_the_job_stops_it_without_a_report(monitor):
+    def interrupt(log: JobLog) -> JobResult:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run(interrupt)
+    assert monitor.requests == []
 
 
 def test_interrupted_delivery_leaves_the_outcome_in_the_local_log(monitor, monkeypatch, capsys):

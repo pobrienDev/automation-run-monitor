@@ -103,6 +103,23 @@ test("following a link to the logs does not jump to the top", async () => {
   expect(window.scrollTo).not.toHaveBeenCalled();
 });
 
+test("a link to the logs keeps keyboard focus when the run fails to load", async () => {
+  serve({
+    "/api/v1/jobs/synthetic-import": { as_of: AS_OF, job: job() },
+    "/api/v1/jobs/synthetic-import/runs?limit=20&offset=0": {
+      items: [run()],
+      limit: 20,
+      offset: 0,
+      total: 1,
+    },
+    [RUN]: 503,
+  });
+  open("/jobs/synthetic-import");
+  fireEvent.click(await screen.findByRole("link", { name: /View logs/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this run.");
+  expect(screen.getByRole("main")).toHaveFocus();
+});
+
 test("a loaded run is not requested again, and a failed load can be retried", async () => {
   vi.useFakeTimers();
   const requests = holdRequests();
