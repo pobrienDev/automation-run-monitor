@@ -6,20 +6,23 @@
 Run check every minute from a scheduler. It works out each job's state the way
 the dashboard does, and announces each overdue or failed slot once. An alert is
 recorded only after Slack accepts it, so a failed send is tried again on the
-next check. If the record cannot be saved, the next check can send it twice:
-a repeated message is better than a lost one.
+next check. That can repeat a message that Slack did receive, which is better
+than dropping it. Only the slot that represents a job now is considered, so
+slots missed while no check was running are not announced later.
 """
 
 import argparse
+import fcntl
 import json
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 from sqlalchemy import inspect, select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from monitor.api import evaluate_job
@@ -29,8 +32,9 @@ from monitor.models import Alert, Job, Run
 from monitor.timestamps import format_timestamp, now_us
 
 TIMEOUT_SECONDS = 10
-EXIT_OK, EXIT_NOT_SENT, EXIT_CANNOT_CHECK = 0, 1, 2
+EXIT_OK, EXIT_NOT_DONE, EXIT_CANNOT_CHECK = 0, 1, 2
 LISTEN_PORT = 8199
+MAX_BODY = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -102,10 +106,26 @@ def send(client: httpx.Client, url: httpx.URL, payload: dict[str, str]) -> None:
         raise SendError(f"HTTP {response.status_code}")
 
 
+@contextmanager
+def _only_check(db_path: str) -> Iterator[bool]:
+    """Whether this is the only check running. A slow one can outlast a minute."""
+    with open(f"{db_path}-alerts-lock", "w") as lock:
+        try:
+            # Released when the file closes, even if the process is killed.
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
 def check(db_path: str, client: httpx.Client, url: httpx.URL) -> int:
     """Send every new alert, and return the exit code."""
-    not_sent = 0
-    with command_session(db_path) as session:
+    not_done = 0
+    with command_session(db_path) as session, _only_check(db_path) as alone:
+        if not alone:
+            print("Another check is still running, so this one did nothing.")
+            return EXIT_OK
         if not inspect(session.connection()).has_table(Alert.__tablename__):
             raise DatabaseError(
                 f"{db_path} has no alerts table; run: alembic upgrade head"
@@ -120,7 +140,7 @@ def check(db_path: str, client: httpx.Client, url: httpx.URL) -> int:
                     f"error: could not send the alert for {label}: {error}",
                     file=sys.stderr,
                 )
-                not_sent += 1
+                not_done += 1
                 continue
             session.add(
                 Alert(
@@ -133,23 +153,38 @@ def check(db_path: str, client: httpx.Client, url: httpx.URL) -> int:
             try:
                 # One at a time, so an alert already sent stays recorded.
                 session.commit()
-            except IntegrityError:
-                # Another check recorded it first.
+            except SQLAlchemyError:
                 session.rollback()
+                print(
+                    f"error: sent the alert for {label}, but it could not be recorded, "
+                    "so it may be sent again",
+                    file=sys.stderr,
+                )
+                not_done += 1
+                continue
             print(f"Sent alert: {label}")
-    return EXIT_NOT_SENT if not_sent else EXIT_OK
+    return EXIT_NOT_DONE if not_done else EXIT_OK
 
 
 class _Printer(BaseHTTPRequestHandler):
+    # A sender that stops partway must not block the next one for long.
+    timeout = 5
+
     def do_POST(self) -> None:
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         try:
-            text = json.loads(body)["text"]
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 <= length <= MAX_BODY:
+                raise ValueError("unusable length")
+            text = json.loads(self.rfile.read(length))["text"]
+            if not isinstance(text, str):
+                raise TypeError("text must be a string")
         except (ValueError, KeyError, TypeError):
             self.send_response(400)
             self.end_headers()
             return
-        print(text, flush=True)
+        # Job names and summaries could hold codes that control the terminal.
+        shown = "".join(c if c.isprintable() or c == "\n" else "\ufffd" for c in text)
+        print(shown, flush=True)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")
@@ -182,9 +217,11 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
     try:
         url = slack_webhook_url()
-        with httpx.Client(timeout=TIMEOUT_SECONDS) as client:
+        # A proxy would take messages meant for this machine somewhere else.
+        proxies = url.scheme == "https"
+        with httpx.Client(timeout=TIMEOUT_SECONDS, trust_env=proxies) as client:
             return check(database_path(), client, url)
-    except (ConfigError, DatabaseError, SQLAlchemyError) as error:
+    except (ConfigError, DatabaseError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_CANNOT_CHECK
 

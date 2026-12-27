@@ -7,8 +7,9 @@ A dashboard that shows when scheduled Python jobs succeed, fail, or miss their r
 A job that fails can say so. A job that never starts, is killed partway, or loses its connection says
 nothing. This monitor knows when each job should have reported, so silence shows up as **Overdue**.
 
-Built with Python, FastAPI, SQLite, and React with TypeScript. It runs locally, and all demo data is
-synthetic. The [case study](docs/case-study.md) covers the problem and the main tradeoff.
+Built with Python, FastAPI, SQLite, and React with TypeScript. It runs locally, except for optional Slack
+alerts, and all demo data is synthetic. The [case study](docs/case-study.md) covers the problem and the
+main tradeoff.
 
 ## How it works
 
@@ -25,12 +26,12 @@ flowchart LR
 
 | Part | Responsibility |
 | --- | --- |
-| Scheduler | Starts jobs. The monitor never does. |
+| Scheduler | Starts jobs and the alert checker. The monitor never starts jobs. |
 | Reporter | Determines the slot, runs the job once, and delivers one report, retrying safely. |
 | API | Checks and stores reports, and works out each job's state from the clock whenever it is asked. |
-| SQLite | Holds job definitions and reports. An Alembic migration creates the tables and their constraints. |
+| SQLite | Holds job definitions, reports, and a record of sent alerts. Alembic migrations create the tables and their constraints. |
 | Dashboard | Shows states, history, and logs. It only reads. |
-| Alert checker | Sends a Slack message once for each overdue or failed slot. |
+| Alert checker | Sends a Slack message when it first sees a job overdue or failed for a slot. |
 
 ## Backend setup
 
@@ -78,7 +79,7 @@ set +a
 
 | Variable | Usage |
 | --- | --- |
-| `MONITOR_DB_PATH` | SQLite file used by the API, the migration, and the `monitor.jobs` and `monitor.demo` commands. Defaults to `./monitor.db`. |
+| `MONITOR_DB_PATH` | SQLite file used by the API, the migrations, and the `monitor.jobs`, `monitor.demo`, and `monitor.alerts` commands. Defaults to `./monitor.db`. |
 | `MONITOR_WRITE_TOKEN` | Required by the API and the reporter, which must share the same value. |
 | `MONITOR_API_URL` | Where the reporter finds the API. Defaults to `http://127.0.0.1:8000`. |
 | `MONITOR_SLACK_WEBHOOK_URL` | Where alerts go. Needed only by the alert checker. Keep it secret. |
@@ -206,20 +207,24 @@ retry, and the API returns the original instead of refusing it.
 
 ## Alerts
 
-`python -m monitor.alerts check` sends a Slack message for each job that is newly Overdue or Failed, then
-exits. Run it every minute from the same scheduler as the jobs. It works out each job's state the way the
-dashboard does.
+`python -m monitor.alerts check` sends a Slack message for each Overdue or Failed job it has not announced
+yet, then exits. Run it every minute from the same scheduler as the jobs. It works out each job's state
+the way the dashboard does.
 
-An alert is sent once per job, slot, and state. A job that is overdue and then reports a failure for the
-same slot gets a second alert. A late success sends nothing. If Slack does not accept a message, the
-alert is not recorded, so the next check tries again. If the record cannot be saved after Slack accepts
-it, or two checks overlap, a message can arrive twice; a repeat is better than a lost alert. Failure
-alerts include the run's summary, so that text leaves this machine.
+Alerts are recorded per job, slot, and state, so each is normally sent once. An overdue job that then
+reports a failure gets a second alert, if that slot still represents the job. A late success sends nothing.
+
+An alert is recorded only after Slack accepts it, so the next check retries a failed send. A message can
+therefore arrive twice, if Slack's answer or the record is lost. If a check is still running when the next
+one starts, the new one does nothing.
+
+Each alert sends the job's name and key, its slot, and either the deadline or the failed run's summary to
+Slack.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Every new alert was sent, or there were none. |
-| 1 | At least one alert could not be sent. It will be tried on the next check. |
+| 0 | Every new alert was sent, there were none, or another check was still running. |
+| 1 | At least one alert could not be sent or recorded. If the job is still in that state, the next check sends it again. |
 | 2 | Nothing was checked: the webhook URL or the database is not usable. The error says which. |
 
 A database created before alerts existed needs `alembic upgrade head` first.
@@ -233,8 +238,8 @@ A database created before alerts existed needs `alembic upgrade head` first.
 python -m monitor.alerts listen
 ```
 
-In another, point the checker at it and check. With the demo data, it announces the overdue and failed
-jobs, and a second check sends nothing:
+In another, also with the environment loaded, point the checker at it and check. With freshly seeded demo
+data, it announces the overdue and failed jobs, and a second check sends nothing:
 
 ```bash
 export MONITOR_SLACK_WEBHOOK_URL=http://127.0.0.1:8199/
@@ -243,11 +248,11 @@ python -m monitor.alerts check
 
 ### Send them to Slack
 
-In Slack's app settings, create an app for your workspace, turn on **Incoming Webhooks**, and add a
+At <https://api.slack.com/apps>, create an app for your workspace, turn on **Incoming Webhooks**, and add a
 webhook for the channel that should get alerts. Put its URL after `MONITOR_SLACK_WEBHOOK_URL=` in
 `backend/.env`. Anyone with the URL can post to that channel, so keep it out of version control.
 
-With cron, next to the job:
+With cron, add this line next to the job's:
 
 ```cron
 * * * * * cd /path/to/automation-run-monitor/backend && set -a && . ./.env && set +a && .venv/bin/python -m monitor.alerts check
@@ -360,9 +365,9 @@ npm run build
 - **Opening a dashboard page acts like a page load.** It starts at the top with keyboard focus on the new
   content, although the browser never reloads. **View logs** goes to the log instead.
 - **Color is never the only signal.** Every state has its name and its own icon.
-- **Constraints live in the migration.** The database enforces unique run IDs, one report per   slot,
+- **Constraints live in the migrations.** The database enforces unique run IDs, one report per   slot,
   number ranges, and allowed statuses even if a writer bypasses the API.
-- **Alerts are checked, not pushed.** A separate command run every minute finds new problems, so the
+- **Alerts come from a separate command.** Run every minute, it finds new problems, so the
   API stays free of background work, and a stopped checker does not affect reports.
 - **Direct dependencies are pinned.** `backend/pyproject.toml` and `frontend/package.json` record the
   exact versions tested.
@@ -373,7 +378,7 @@ npm run build
 | --- | --- |
 | SQLite | One local file, no server to install, and constraints that settle races between reports. |
 | FastAPI and Pydantic | One set of typed rules validates requests, job definitions, and seeded data. |
-| SQLAlchemy and Alembic | A versioned migration creates the tables, in one transaction. |
+| SQLAlchemy and Alembic | Versioned migrations create the tables, and each upgrade runs in one transaction. |
 | HTTPX | Clear timeouts and error types, which the retry rules depend on. |
 | React Router | Every job and run has an address that survives a reload. |
 | No data-fetching library | The refresh rules fit in one small hook, `frontend/src/useResource.ts`. |
@@ -386,7 +391,8 @@ npm run build
 - **Fixed UTC intervals.** There are no cron expressions, calendars, or local time zones.
 - **Finished runs only.** A job in progress looks the same as one that has not started.
 - **Slack only, problems only.** Alerts go to one Slack webhook, and nothing is sent when a job
-  recovers. A stopped alert checker sends nothing, and nothing reports that.
+  recovers. Nothing reports a stopped alert checker, and slots missed while it was stopped are not
+  announced later.
 
 ## License
 

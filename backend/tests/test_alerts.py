@@ -1,15 +1,15 @@
 """Alerts against a scripted Slack: no network."""
 
 import json
+import socket
 import sqlite3
 import threading
-import urllib.request
 
 import httpx
 import pytest
 from alembic import command
 
-from monitor import alerts
+from monitor import alerts, db
 from monitor.jobs import main as jobs_cli
 from monitor.timestamps import parse_timestamp
 
@@ -181,6 +181,10 @@ def test_one_failed_send_does_not_stop_the_others(db_path, slack, at, monkeypatc
         "http://hooks.slack.com/services/secret-part",
         "https://user:secret-part@hooks.slack.com/services/x",
         "ftp://hooks.slack.com/secret-part",
+        "https://hooks..slack.com/secret-part",
+        "https://xn--zz.example/secret-part",
+        "https://hooks.slack.com:0/secret-part",
+        "https://hooks.slack.com:65536/secret-part",
     ],
 )
 def test_a_bad_webhook_url_stops_before_checking(
@@ -230,17 +234,111 @@ def test_the_database_allows_only_alert_states(db_path, registered_job):
         )
 
 
-def test_the_local_receiver_prints_each_message(capsys):
+def test_an_alert_that_cannot_be_recorded_does_not_stop_the_others(
+    db_path, slack, at, monkeypatch, capsys
+):
+    for key in ("a-job", "b-job"):
+        options = JOB | {"--job-key": key, "--name": key}
+        assert jobs_cli(["register", *(f"{k}={v}" for k, v in options.items())]) == 0
+    monkeypatch.setattr(db, "BUSY_TIMEOUT_MS", 50)
+    writer = sqlite3.connect(db_path, isolation_level=None)
+    send = alerts.send
+
+    def lock_during_a(client, url, payload):
+        send(client, url, payload)
+        writer.execute("BEGIN IMMEDIATE" if "a-job" in payload["text"] else "SELECT 1")
+
+    say = print
+
+    def release_after_the_error(*args, **options):
+        say(*args, **options)
+        if "could not be recorded" in args[0]:
+            writer.execute("ROLLBACK")
+
+    monkeypatch.setattr(alerts, "send", lock_during_a)
+    monkeypatch.setattr(alerts, "print", release_after_the_error, raising=False)
+    assert at("09:05:00") == 1
+    assert len(slack.messages) == 2
+    assert "a-job overdue" in capsys.readouterr().err
+    rows = writer.execute("SELECT job_key FROM alerts").fetchall()
+    writer.close()
+    assert rows == [("b-job",)]
+
+
+def test_a_second_check_does_not_overlap_the_first(
+    registered_job, slack, at, monkeypatch, capsys
+):
+    send = alerts.send
+    codes = []
+
+    def check_again(client, url, payload):
+        monkeypatch.setattr(alerts, "send", send)
+        codes.append(alerts.main(["check"]))
+        send(client, url, payload)
+
+    monkeypatch.setattr(alerts, "send", check_again)
+    assert at("09:05:00") == 0
+    assert codes == [0]
+    assert "still running" in capsys.readouterr().out
+    assert len(slack.messages) == 1
+
+
+@pytest.mark.parametrize(
+    ("url", "uses_proxy"), [(str(SLACK), True), ("http://127.0.0.1:8199/", False)]
+)
+def test_a_proxy_never_sees_messages_for_this_machine(
+    registered_job, slack, at, monkeypatch, url, uses_proxy
+):
+    options = {}
+    scripted = alerts.httpx.Client
+
+    def recording(**given):
+        options.update(given)
+        return scripted(**given)
+
+    monkeypatch.setattr(alerts.httpx, "Client", recording)
+    monkeypatch.setenv("MONITOR_SLACK_WEBHOOK_URL", url)
+    assert at("09:05:00") == 0
+    assert options["trust_env"] is uses_proxy
+
+
+@pytest.fixture
+def receiver():
     server = alerts.HTTPServer(("127.0.0.1", 0), alerts._Printer)
-    thread = threading.Thread(target=server.handle_request)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,))
     thread.start()
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{server.server_port}/",
-        data=json.dumps({"text": "hello"}).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request) as response:
-        assert response.status == 200
+    yield server
+    server.shutdown()
     thread.join()
     server.server_close()
+
+
+def receive(server, body: bytes, length: object = None) -> bytes:
+    with socket.create_connection(server.server_address, timeout=5) as connection:
+        length = len(body) if length is None else length
+        connection.sendall(
+            b"POST / HTTP/1.1\r\nContent-Length: %b\r\n\r\n" % str(length).encode()
+        )
+        connection.sendall(body)
+        return connection.recv(100).split(b" ")[1]
+
+
+def test_the_local_receiver_prints_each_message(receiver, capsys):
+    assert receive(receiver, b'{"text": "hello"}') == b"200"
     assert capsys.readouterr().out == "hello\n"
+
+
+def test_the_local_receiver_does_not_print_control_codes(receiver, capsys):
+    text = "a\x1b]0;title\x07b\nc"
+    assert receive(receiver, json.dumps({"text": text}).encode()) == b"200"
+    assert capsys.readouterr().out == "a\ufffd]0;title\ufffdb\nc\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "length"),
+    [(b"", "abc"), (b"", "-1"), (b"", 10**18), (b"[]", None), (b'{"text": 1}', None)],
+)
+def test_the_local_receiver_refuses_bad_requests(receiver, capsys, body, length):
+    assert receive(receiver, body, length) == b"400"
+    assert receive(receiver, b'{"text": "still here"}') == b"200"
+    assert capsys.readouterr().out == "still here\n"

@@ -89,7 +89,8 @@ the run.
 ## Next steps
 
 Alerts came first, because without them someone had to check the dashboard. A checker run every minute
-now sends a Slack message once for each overdue or failed slot. A slot is recorded only after Slack accepts
-the message, so a failed send is tried again, and a rare repeat is the price of never losing one.
+now sends a Slack message when it first sees a job overdue or failed for a slot. An alert is recorded only
+after Slack accepts it, so a failed send is tried again. The cost is that a message can sometimes arrive
+twice. Slots missed while the checker itself is stopped are not announced later.
 
 Next: several attempts per slot, and sign-in, which the dashboard needs before it can be hosted.
