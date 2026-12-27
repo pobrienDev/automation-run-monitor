@@ -18,6 +18,9 @@ flowchart LR
   job -->|"one report per run"| api["FastAPI"]
   api <--> db[("SQLite")]
   dashboard["React dashboard"] -->|"reads every 30 seconds"| api
+  scheduler -->|"every minute"| alerts["Alert checker"]
+  alerts <--> db
+  alerts -->|"overdue or failed"| slack["Slack"]
 ```
 
 | Part | Responsibility |
@@ -27,6 +30,7 @@ flowchart LR
 | API | Checks and stores reports, and works out each job's state from the clock whenever it is asked. |
 | SQLite | Holds job definitions and reports. An Alembic migration creates the tables and their constraints. |
 | Dashboard | Shows states, history, and logs. It only reads. |
+| Alert checker | Sends a Slack message once for each overdue or failed slot. |
 
 ## Backend setup
 
@@ -77,6 +81,7 @@ set +a
 | `MONITOR_DB_PATH` | SQLite file used by the API, the migration, and the `monitor.jobs` and `monitor.demo` commands. Defaults to `./monitor.db`. |
 | `MONITOR_WRITE_TOKEN` | Required by the API and the reporter, which must share the same value. |
 | `MONITOR_API_URL` | Where the reporter finds the API. Defaults to `http://127.0.0.1:8000`. |
+| `MONITOR_SLACK_WEBHOOK_URL` | Where alerts go. Needed only by the alert checker. Keep it secret. |
 
 ## Dashboard setup
 
@@ -199,6 +204,55 @@ if the first run failed. The job itself does run again; only its report is refus
 stays, and the next slot can succeed. Sending a report that is already stored is different: that is a
 retry, and the API returns the original instead of refusing it.
 
+## Alerts
+
+`python -m monitor.alerts check` sends a Slack message for each job that is newly Overdue or Failed, then
+exits. Run it every minute from the same scheduler as the jobs. It works out each job's state the way the
+dashboard does.
+
+An alert is sent once per job, slot, and state. A job that is overdue and then reports a failure for the
+same slot gets a second alert. A late success sends nothing. If Slack does not accept a message, the
+alert is not recorded, so the next check tries again. If the record cannot be saved after Slack accepts
+it, or two checks overlap, a message can arrive twice; a repeat is better than a lost alert. Failure
+alerts include the run's summary, so that text leaves this machine.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every new alert was sent, or there were none. |
+| 1 | At least one alert could not be sent. It will be tried on the next check. |
+| 2 | Nothing was checked: the webhook URL or the database is not usable. The error says which. |
+
+A database created before alerts existed needs `alembic upgrade head` first.
+
+### Try it on this machine
+
+`python -m monitor.alerts listen` stands in for Slack and prints each message. In a terminal with the
+[environment loaded](#backend-setup), start it:
+
+```bash
+python -m monitor.alerts listen
+```
+
+In another, point the checker at it and check. With the demo data, it announces the overdue and failed
+jobs, and a second check sends nothing:
+
+```bash
+export MONITOR_SLACK_WEBHOOK_URL=http://127.0.0.1:8199/
+python -m monitor.alerts check
+```
+
+### Send them to Slack
+
+In Slack's app settings, create an app for your workspace, turn on **Incoming Webhooks**, and add a
+webhook for the channel that should get alerts. Put its URL after `MONITOR_SLACK_WEBHOOK_URL=` in
+`backend/.env`. Anyone with the URL can post to that channel, so keep it out of version control.
+
+With cron, next to the job:
+
+```cron
+* * * * * cd /path/to/automation-run-monitor/backend && set -a && . ./.env && set +a && .venv/bin/python -m monitor.alerts check
+```
+
 ## Submit a report directly
 
 This uses the `hourly-import` job registered above, in a terminal with the
@@ -308,6 +362,8 @@ npm run build
 - **Color is never the only signal.** Every state has its name and its own icon.
 - **Constraints live in the migration.** The database enforces unique run IDs, one report per   slot,
   number ranges, and allowed statuses even if a writer bypasses the API.
+- **Alerts are checked, not pushed.** A separate command run every minute finds new problems, so the
+  API stays free of background work, and a stopped checker does not affect reports.
 - **Direct dependencies are pinned.** `backend/pyproject.toml` and `frontend/package.json` record the
   exact versions tested.
 
@@ -329,7 +385,8 @@ npm run build
 - **One report per slot.** A second report for the same slot is refused, so a failure stays in the history.
 - **Fixed UTC intervals.** There are no cron expressions, calendars, or local time zones.
 - **Finished runs only.** A job in progress looks the same as one that has not started.
-- **No alerts.** Someone has to check the dashboard.
+- **Slack only, problems only.** Alerts go to one Slack webhook, and nothing is sent when a job
+  recovers. A stopped alert checker sends nothing, and nothing reports that.
 
 ## License
 

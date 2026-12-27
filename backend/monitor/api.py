@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -37,7 +37,7 @@ from monitor.schemas import (
     RunReport,
     RunSummary,
 )
-from monitor.status import evaluate, slot_at_or_before
+from monitor.status import Evaluation, evaluate, slot_at_or_before
 from monitor.timestamps import MICROS_PER_SECOND, now_us
 
 logger = logging.getLogger("monitor.api")
@@ -56,16 +56,24 @@ def _configure_logging() -> None:
         package_logger.addHandler(handler)
 
 
-def _summarize_job(session: Session, job: Job, as_of_us: int) -> JobSummary:
+def _visible_runs(job: Job, as_of_us: int) -> Select[tuple[Run]]:
     # Reports received after as_of are invisible, so one clock reading decides
     # the whole response.
-    visible = select(Run).where(
-        Run.job_key == job.job_key, Run.received_at_us <= as_of_us
-    )
+    return select(Run).where(Run.job_key == job.job_key, Run.received_at_us <= as_of_us)
+
+
+def evaluate_job(session: Session, job: Job, as_of_us: int) -> Evaluation:
+    """A job's state at as_of, as the dashboard and alerts both see it."""
+    visible = _visible_runs(job, as_of_us)
 
     def find_report(slot_us: int) -> Run | None:
         return session.scalar(visible.where(Run.scheduled_for_us == slot_us))
 
+    return evaluate(job.schedule, as_of_us, find_report)
+
+
+def _summarize_job(session: Session, job: Job, as_of_us: int) -> JobSummary:
+    visible = _visible_runs(job, as_of_us)
     last_success_us = session.scalar(
         visible.with_only_columns(Run.finished_at_us)
         .where(Run.status == "success")
@@ -73,7 +81,7 @@ def _summarize_job(session: Session, job: Job, as_of_us: int) -> JobSummary:
         .limit(1)
     )
     return JobSummary.from_row(
-        job, evaluate(job.schedule, as_of_us, find_report), last_success_us
+        job, evaluate_job(session, job, as_of_us), last_success_us
     )
 
 

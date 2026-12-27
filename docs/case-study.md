@@ -88,6 +88,8 @@ the run.
 
 ## Next steps
 
-I would add alerts first, when a job becomes overdue or fails, because today someone has to check the
-dashboard. After that: several attempts per slot, and sign-in, which the dashboard needs before it can be
-hosted.
+Alerts came first, because without them someone had to check the dashboard. A checker run every minute
+now sends a Slack message once for each overdue or failed slot. A slot is recorded only after Slack accepts
+the message, so a failed send is tried again, and a rare repeat is the price of never losing one.
+
+Next: several attempts per slot, and sign-in, which the dashboard needs before it can be hosted.

@@ -57,3 +57,16 @@ class Run(Base):
             for column in Run.__table__.columns
             if column.key != "received_at_us"
         )
+
+
+class Alert(Base):
+    """One message sent about one slot of a job, so it is never sent twice."""
+
+    __tablename__ = "alerts"
+
+    job_key: Mapped[str] = mapped_column(
+        ForeignKey("jobs.job_key", name="fk_alerts_job_key"), primary_key=True
+    )
+    slot_us: Mapped[int] = mapped_column(primary_key=True)
+    state: Mapped[str] = mapped_column(primary_key=True)
+    sent_at_us: Mapped[int]

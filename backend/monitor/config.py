@@ -24,9 +24,31 @@ def write_token(value: str | None = None) -> str:
     return token
 
 
+def slack_webhook_url() -> httpx.URL:
+    """Where alerts go. The URL is a secret, so messages never repeat it."""
+    try:
+        url = httpx.URL(os.environ.get("MONITOR_SLACK_WEBHOOK_URL", "").strip())
+    except httpx.InvalidURL:
+        url = httpx.URL("")
+    # Plain HTTP only reaches this machine, such as the local test receiver.
+    local = url.host in ("localhost", "127.0.0.1", "::1")
+    if (
+        not url.host
+        or url.userinfo
+        or not (url.scheme == "https" or (url.scheme == "http" and local))
+    ):
+        raise ConfigError(
+            "MONITOR_SLACK_WEBHOOK_URL must be a Slack incoming webhook URL, which "
+            "starts with https://hooks.slack.com/services/"
+        )
+    return url
+
+
 def api_url() -> httpx.URL:
     try:
-        url = httpx.URL(os.environ.get("MONITOR_API_URL", "").strip() or DEFAULT_API_URL)
+        url = httpx.URL(
+            os.environ.get("MONITOR_API_URL", "").strip() or DEFAULT_API_URL
+        )
         # Looking up a malformed host name fails here instead of after the job.
         url.raw_host.decode("ascii").encode("idna")
     except (httpx.InvalidURL, UnicodeError):
